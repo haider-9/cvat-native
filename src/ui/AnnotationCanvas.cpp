@@ -127,6 +127,7 @@ void AnnotationCanvas::setTool(CanvasTool tool)
 {
     clearPendingCreation();
     clearTemplatePlacement();
+    hasLastSelectPress_ = false;
     tool_ = tool;
     switch (tool_) {
     case CanvasTool::Select:
@@ -468,13 +469,17 @@ QVector<QString> AnnotationCanvas::hitCandidates(const QPointF& scenePosition) c
         return {};
     }
     // Hit-test the geometry, not the scene's stacking order. Qt's scene hit test
-    // reports a closed shape's whole interior, so a large shape drawn on top
-    // would hide a small one completely.
+    // reports a closed shape's whole interior, so it would need extra work to
+    // match what is drawn. Order the candidates the way the scene is painted:
+    // highest z-order first, and for equal z-order the item added last (highest
+    // object id) sits on top. Area only breaks exact ties. Repeated clicks at
+    // the same spot then cycle through the shapes underneath.
     const double tolerance = 4.0 / std::max(0.05, zoom());
     struct Candidate {
         QString key;
         double area;
         int zOrder;
+        int objectId;
     };
     QVector<Candidate> found;
     for (const auto& visible : model_->visibleShapes()) {
@@ -482,13 +487,17 @@ QVector<QString> AnnotationCanvas::hitCandidates(const QPointF& scenePosition) c
             continue;
         }
         const RectD box = Geometry::boundingRect(visible.shape.points);
-        found.push_back({visible.key, box.width * box.height, visible.shape.zOrder});
+        found.push_back({visible.key, box.width * box.height, visible.shape.zOrder,
+                         visible.objectId});
     }
     std::stable_sort(found.begin(), found.end(), [](const Candidate& a, const Candidate& b) {
-        if (a.area != b.area) {
-            return a.area < b.area;
+        if (a.zOrder != b.zOrder) {
+            return a.zOrder > b.zOrder;
         }
-        return a.zOrder > b.zOrder;
+        if (a.objectId != b.objectId) {
+            return a.objectId > b.objectId;
+        }
+        return a.area < b.area;
     });
     QVector<QString> keys;
     keys.reserve(found.size());
@@ -837,24 +846,27 @@ void AnnotationCanvas::mousePressEvent(QMouseEvent* event)
         const bool additive = event->modifiers() & Qt::ControlModifier;
         const QVector<QString> candidates = hitCandidates(scenePosition);
         AnnotationItem* item = nullptr;
+        const bool repeated = hasLastSelectPress_ &&
+            (scenePosition - lastSelectPress_).manhattanLength() < 3.0 / std::max(0.05, zoom());
         if (!candidates.isEmpty()) {
-            // A shape that is already selected stays the drag target, so dragging
-            // moves what the user is holding. Otherwise take the smallest shape.
+            // A single click takes the shape painted on top, which is what the
+            // click appears to land on. A second click in the same spot keeps
+            // the currently selected shape as the drag target and steps to the
+            // next shape underneath.
             int index = 0;
-            if (!additive) {
+            if (!additive && repeated) {
                 for (int i = 0; i < candidates.size(); ++i) {
                     if (model_->selection().contains(candidates[i])) {
                         index = i;
+                        cycleKey_ = candidates[(i + 1) % candidates.size()];
                         break;
                     }
                 }
             }
             item = itemForKey(candidates[index]);
-            const bool alreadySelected = model_->selection().contains(candidates[index]);
-            if (!additive && alreadySelected && candidates.size() > 1) {
-                cycleKey_ = candidates[(index + 1) % candidates.size()];
-            }
         }
+        hasLastSelectPress_ = !candidates.isEmpty();
+        lastSelectPress_ = scenePosition;
         if (item) {
             beginMoveOrResize(item, scenePosition, additive);
         } else {

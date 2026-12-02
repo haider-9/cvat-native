@@ -47,6 +47,87 @@ void assignLocalIds(Tag& tag, int& nextId)
     }
 }
 
+void noteLocalIds(const Shape& shape, int& minimum)
+{
+    if (shape.id.has_value() && *shape.id < 0) {
+        minimum = std::min(minimum, *shape.id);
+    }
+    for (const auto& element : shape.elements) {
+        noteLocalIds(element, minimum);
+    }
+}
+
+void noteLocalIds(const Track& track, int& minimum)
+{
+    if (track.id.has_value() && *track.id < 0) {
+        minimum = std::min(minimum, *track.id);
+    }
+    for (const auto& shape : track.shapes) {
+        if (shape.id.has_value() && *shape.id < 0) {
+            minimum = std::min(minimum, *shape.id);
+        }
+    }
+    for (const auto& element : track.elements) {
+        noteLocalIds(element, minimum);
+    }
+}
+
+void noteLocalIds(const Tag& tag, int& minimum)
+{
+    if (tag.id.has_value() && *tag.id < 0) {
+        minimum = std::min(minimum, *tag.id);
+    }
+}
+
+void makeLocalIdsUnique(Shape& shape, int& nextId, QSet<int>& seen)
+{
+    if (shape.id.has_value() && *shape.id < 0) {
+        if (seen.contains(*shape.id)) {
+            shape.id = nextId--;
+        } else {
+            seen.insert(*shape.id);
+        }
+    }
+    for (auto& element : shape.elements) {
+        makeLocalIdsUnique(element, nextId, seen);
+    }
+}
+
+void makeLocalIdsUnique(Track& track, int& nextId, QSet<int>& seenTracks,
+                        QSet<int>& seenShapes)
+{
+    if (track.id.has_value() && *track.id < 0) {
+        if (seenTracks.contains(*track.id)) {
+            track.id = nextId--;
+        } else {
+            seenTracks.insert(*track.id);
+        }
+    }
+    for (auto& shape : track.shapes) {
+        if (shape.id.has_value() && *shape.id < 0) {
+            if (seenShapes.contains(*shape.id)) {
+                shape.id = nextId--;
+            } else {
+                seenShapes.insert(*shape.id);
+            }
+        }
+    }
+    for (auto& element : track.elements) {
+        makeLocalIdsUnique(element, nextId, seenTracks, seenShapes);
+    }
+}
+
+void makeLocalIdsUnique(Tag& tag, int& nextId, QSet<int>& seen)
+{
+    if (tag.id.has_value() && *tag.id < 0) {
+        if (seen.contains(*tag.id)) {
+            tag.id = nextId--;
+        } else {
+            seen.insert(*tag.id);
+        }
+    }
+}
+
 QJsonObject stripped(Shape shape)
 {
     shape.id.reset();
@@ -239,6 +320,40 @@ void AnnotationModel::load(const LabeledData& data, int frame)
     for (auto& tag : data_.tags) {
         assignLocalIds(tag, nextLocalId_);
     }
+
+    // A draft recovered from a previous session keeps the negative ids it was
+    // saved with. Move the allocator below them so newly drawn shapes cannot
+    // reuse an id, then repair any duplicates an older draft may already hold.
+    // Reused ids made several annotations share one selection key, so clicking
+    // one could select (and show the class of) a different annotation.
+    int minimumLocalId = 0;
+    for (const auto& shape : data_.shapes) {
+        noteLocalIds(shape, minimumLocalId);
+    }
+    for (const auto& track : data_.tracks) {
+        noteLocalIds(track, minimumLocalId);
+    }
+    for (const auto& tag : data_.tags) {
+        noteLocalIds(tag, minimumLocalId);
+    }
+    if (minimumLocalId < 0) {
+        nextLocalId_ = std::min(nextLocalId_, minimumLocalId - 1);
+    }
+
+    QSet<int> seenShapes;
+    for (auto& shape : data_.shapes) {
+        makeLocalIdsUnique(shape, nextLocalId_, seenShapes);
+    }
+    QSet<int> seenTracks;
+    QSet<int> seenTrackShapes;
+    for (auto& track : data_.tracks) {
+        makeLocalIdsUnique(track, nextLocalId_, seenTracks, seenTrackShapes);
+    }
+    QSet<int> seenTags;
+    for (auto& tag : data_.tags) {
+        makeLocalIdsUnique(tag, nextLocalId_, seenTags);
+    }
+
     synced_ = data_;
     ++revision_;
     undoStack_.clear();

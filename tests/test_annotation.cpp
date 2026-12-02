@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointF>
+#include <QSet>
 
 #include <gtest/gtest.h>
 
@@ -292,6 +293,89 @@ TEST(AnnotationModel, AddTagCreatesFrameTagAndUndo)
     ASSERT_TRUE(model.canUndo());
     ASSERT_TRUE(model.undo());
     EXPECT_TRUE(model.visibleTags().isEmpty());
+}
+
+TEST(AnnotationModel, RecoveredDraftKeepsLocalIdsUnique)
+{
+    const QJsonObject draft = QJsonDocument::fromJson(R"({
+        "version": 0,
+        "tags": [],
+        "tracks": [],
+        "intervals": [],
+        "shapes": [
+            {"id": -1, "type": "rectangle", "frame": 0, "label_id": 1,
+             "points": [0, 0, 10, 10], "occluded": false, "outside": false,
+             "z_order": 0, "rotation": 0, "group": 0, "source": "manual",
+             "score": 1, "attributes": []},
+            {"id": -1, "type": "rectangle", "frame": 0, "label_id": 2,
+             "points": [20, 20, 30, 30], "occluded": false, "outside": false,
+             "z_order": 1, "rotation": 0, "group": 0, "source": "manual",
+             "score": 1, "attributes": []}
+        ]
+    })").object();
+
+    AnnotationModel model;
+    model.load(LabeledData::fromJson(draft), 0);
+
+    const auto visible = model.visibleShapes();
+    ASSERT_EQ(visible.size(), 2);
+    EXPECT_NE(visible[0].key, visible[1].key);
+    EXPECT_NE(visible[0].objectId, visible[1].objectId);
+
+    Shape created;
+    created.labelId = 3;
+    created.type = QStringLiteral("rectangle");
+    created.points = {40, 40, 50, 50};
+    created.frame = 0;
+    model.addShape(created);
+
+    QSet<QString> keys;
+    QSet<int> ids;
+    for (const auto& item : model.visibleShapes()) {
+        keys.insert(item.key);
+        ids.insert(item.objectId);
+    }
+    EXPECT_EQ(keys.size(), 3);
+    EXPECT_EQ(ids.size(), 3);
+}
+
+TEST(AnnotationModel, NewShapesDoNotReuseRecoveredDraftIds)
+{
+    const QJsonObject draft = QJsonDocument::fromJson(R"({
+        "version": 0,
+        "tags": [],
+        "tracks": [],
+        "intervals": [],
+        "shapes": [
+            {"id": -7, "type": "rectangle", "frame": 0, "label_id": 1,
+             "points": [0, 0, 10, 10], "occluded": false, "outside": false,
+             "z_order": 0, "rotation": 0, "group": 0, "source": "manual",
+             "score": 1, "attributes": []}
+        ]
+    })").object();
+
+    AnnotationModel model;
+    model.load(LabeledData::fromJson(draft), 0);
+    const QString draftKey = model.visibleShapes().first().key;
+
+    for (int i = 0; i < 2; ++i) {
+        Shape created;
+        created.labelId = 2;
+        created.type = QStringLiteral("rectangle");
+        created.points = {10.0 * i, 10.0 * i, 20.0 * i + 20.0, 20.0 * i + 20.0};
+        created.frame = 0;
+        model.addShape(created);
+    }
+
+    QSet<QString> keys;
+    QSet<int> ids;
+    for (const auto& item : model.visibleShapes()) {
+        keys.insert(item.key);
+        ids.insert(item.objectId);
+    }
+    EXPECT_EQ(keys.size(), 3);
+    EXPECT_EQ(ids.size(), 3);
+    EXPECT_TRUE(keys.contains(draftKey));
 }
 
 TEST(AnnotationModel, BuildPatchReportsOnlyChangedObjects)
