@@ -155,11 +155,6 @@ private:
     QGraphicsLineItem* crosshairH_ = nullptr;
     QGraphicsLineItem* crosshairV_ = nullptr;
     QPoint lastCursor_;
-    // Shape to select when a second click on the same spot is released without
-    // dragging. Lets repeated clicks step through shapes stacked under the pointer.
-    QString cycleKey_;
-    QPointF lastSelectPress_;
-    bool hasLastSelectPress_ = false;
     MiniMap* miniMap_ = nullptr;
     bool miniMapEnabled_ = true;
     bool crosshairEnabled_ = true;

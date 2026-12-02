@@ -540,6 +540,42 @@ QVector<AnnotationModel::VisibleShape> AnnotationModel::visibleShapes() const
     return visible;
 }
 
+QVector<QString> AnnotationModel::hitCandidates(double x, double y, double tolerance) const
+{
+    struct Candidate {
+        QString key;
+        double area;
+        int zOrder;
+        int objectId;
+    };
+    QVector<Candidate> found;
+    for (const auto& visible : visibleShapes()) {
+        if (!Geometry::hitTest(visible.shape, x, y, tolerance)) {
+            continue;
+        }
+        const RectD box = Geometry::boundingRect(visible.shape.points);
+        found.push_back({visible.key, box.width * box.height, visible.shape.zOrder,
+                         visible.objectId});
+    }
+    std::stable_sort(found.begin(), found.end(), [](const Candidate& a, const Candidate& b) {
+        // Most specific shape first. A full-frame background rectangle would
+        // otherwise sit on top of every small object and take all the clicks.
+        if (a.area != b.area) {
+            return a.area < b.area;
+        }
+        if (a.zOrder != b.zOrder) {
+            return a.zOrder > b.zOrder;
+        }
+        return a.objectId > b.objectId;
+    });
+    QVector<QString> keys;
+    keys.reserve(found.size());
+    for (const auto& candidate : found) {
+        keys.push_back(candidate.key);
+    }
+    return keys;
+}
+
 QVector<Tag> AnnotationModel::visibleTags() const
 {
     QVector<Tag> tags;

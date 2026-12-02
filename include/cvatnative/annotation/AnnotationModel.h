@@ -70,6 +70,11 @@ public:
     [[nodiscard]] QVector<VisibleShape> visibleShapes() const;
     [[nodiscard]] QVector<Tag> visibleTags() const;
     [[nodiscard]] std::optional<VisibleShape> visibleShape(const QString& key) const;
+    // Keys of every visible object whose geometry contains the point, most
+    // specific first: smaller shapes before larger ones, then higher z-order.
+    // Large background boxes must not steal a click from a small object that
+    // sits inside them.
+    [[nodiscard]] QVector<QString> hitCandidates(double x, double y, double tolerance) const;
 
     // View-only hiding of whole classes. Hidden classes are skipped on every
     // frame, are not hit-testable, and any selected objects of that class are

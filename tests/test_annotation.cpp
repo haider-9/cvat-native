@@ -378,6 +378,50 @@ TEST(AnnotationModel, NewShapesDoNotReuseRecoveredDraftIds)
     EXPECT_TRUE(keys.contains(draftKey));
 }
 
+TEST(AnnotationModel, HitCandidatesPreferSmallShapesOverBackgroundBoxes)
+{
+    const QJsonObject data = QJsonDocument::fromJson(R"({
+        "version": 0,
+        "tags": [],
+        "tracks": [],
+        "intervals": [],
+        "shapes": [
+            {"id": 11, "type": "rectangle", "frame": 0, "label_id": 1,
+             "points": [0, 0, 1000, 1000], "occluded": false, "outside": false,
+             "z_order": 0, "rotation": 0, "group": 0, "source": "manual",
+             "score": 1, "attributes": []},
+            {"id": 12, "type": "rectangle", "frame": 0, "label_id": 2,
+             "points": [100, 100, 200, 200], "occluded": false, "outside": false,
+             "z_order": 0, "rotation": 0, "group": 0, "source": "manual",
+             "score": 1, "attributes": []},
+            {"id": 13, "type": "rectangle", "frame": 0, "label_id": 3,
+             "points": [100, 100, 200, 200], "occluded": false, "outside": false,
+             "z_order": 4, "rotation": 0, "group": 0, "source": "manual",
+             "score": 1, "attributes": []},
+            {"id": 14, "type": "rectangle", "frame": 0, "label_id": 4,
+             "points": [100, 100, 200, 200], "occluded": false, "outside": false,
+             "z_order": 4, "rotation": 0, "group": 0, "source": "manual",
+             "score": 1, "attributes": []}
+        ]
+    })").object();
+
+    AnnotationModel model;
+    model.load(LabeledData::fromJson(data), 0);
+
+    // A click inside the small stack must not select the full-frame box.
+    auto inside = model.hitCandidates(150, 150, 4.0);
+    ASSERT_EQ(inside.size(), 4);
+    EXPECT_EQ(inside[0], QStringLiteral("s:14"));
+    EXPECT_EQ(inside[1], QStringLiteral("s:13"));
+    EXPECT_EQ(inside[2], QStringLiteral("s:12"));
+    EXPECT_EQ(inside[3], QStringLiteral("s:11"));
+
+    // Outside the small objects the background box is the only candidate.
+    auto outside = model.hitCandidates(900, 900, 4.0);
+    ASSERT_EQ(outside.size(), 1);
+    EXPECT_EQ(outside[0], QStringLiteral("s:11"));
+}
+
 TEST(AnnotationModel, BuildPatchReportsOnlyChangedObjects)
 {
     AnnotationModel model;
