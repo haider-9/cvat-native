@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QHash>
+#include <QSet>
 #include <QUndoCommand>
 
 #include <algorithm>
@@ -833,66 +834,75 @@ AnnotationModel::PatchSet AnnotationModel::buildPatch() const
         }
     };
 
+    // Index the synced objects by id once. A linear search per object makes
+    // building the patch O(n²), which freezes the UI for jobs with tens of
+    // thousands of annotations.
+    QHash<int, qsizetype> syncedShapes;
+    for (qsizetype i = 0; i < synced_.shapes.size(); ++i) {
+        const int id = synced_.shapes[i].id.value_or(-1);
+        if (id >= 0 && !syncedShapes.contains(id)) {
+            syncedShapes.insert(id, i);
+        }
+    }
+    QSet<int> currentShapeIds;
     for (const auto& current : data_.shapes) {
         const int id = current.id.value_or(-1);
         if (id < 0) {
             appendShape(patch.create, current, true);
             continue;
         }
-        const auto found = std::find_if(synced_.shapes.begin(), synced_.shapes.end(),
-                                        [id](const Shape& shape) {
-            return shape.id.value_or(-1) == id;
-        });
-        if (found == synced_.shapes.end()) {
-            patch.create.shapes.push_back(Shape::fromJson(stripped(current)));
-        } else if (differs(current, *found)) {
+        currentShapeIds.insert(id);
+        const auto found = syncedShapes.constFind(id);
+        if (found == syncedShapes.constEnd()) {
+            appendShape(patch.create, current, true);
+        } else if (differs(current, synced_.shapes[*found])) {
             patch.update.shapes.push_back(current);
         }
     }
     for (const auto& previous : synced_.shapes) {
         const int id = previous.id.value_or(-1);
-        if (id < 0) {
-            continue;
-        }
-        const bool stillPresent = std::any_of(data_.shapes.begin(), data_.shapes.end(),
-                                              [id](const Shape& shape) {
-            return shape.id.value_or(-1) == id;
-        });
-        if (!stillPresent) {
+        if (id >= 0 && !currentShapeIds.contains(id)) {
             patch.remove.shapes.push_back(previous);
         }
     }
 
+    QHash<int, qsizetype> syncedTracks;
+    for (qsizetype i = 0; i < synced_.tracks.size(); ++i) {
+        const int id = synced_.tracks[i].id.value_or(-1);
+        if (id >= 0 && !syncedTracks.contains(id)) {
+            syncedTracks.insert(id, i);
+        }
+    }
+    QSet<int> currentTrackIds;
     for (const auto& current : data_.tracks) {
         const int id = current.id.value_or(-1);
         if (id < 0) {
             patch.create.tracks.push_back(Track::fromJson(stripped(current)));
             continue;
         }
-        const auto found = std::find_if(synced_.tracks.begin(), synced_.tracks.end(),
-                                        [id](const Track& track) {
-            return track.id.value_or(-1) == id;
-        });
-        if (found == synced_.tracks.end()) {
+        currentTrackIds.insert(id);
+        const auto found = syncedTracks.constFind(id);
+        if (found == syncedTracks.constEnd()) {
             patch.create.tracks.push_back(Track::fromJson(stripped(current)));
-        } else if (differs(current, *found)) {
+        } else if (differs(current, synced_.tracks[*found])) {
             patch.update.tracks.push_back(current);
         }
     }
     for (const auto& previous : synced_.tracks) {
         const int id = previous.id.value_or(-1);
-        if (id < 0) {
-            continue;
-        }
-        const bool stillPresent = std::any_of(data_.tracks.begin(), data_.tracks.end(),
-                                              [id](const Track& track) {
-            return track.id.value_or(-1) == id;
-        });
-        if (!stillPresent) {
+        if (id >= 0 && !currentTrackIds.contains(id)) {
             patch.remove.tracks.push_back(previous);
         }
     }
 
+    QHash<int, qsizetype> syncedTags;
+    for (qsizetype i = 0; i < synced_.tags.size(); ++i) {
+        const int id = synced_.tags[i].id.value_or(-1);
+        if (id >= 0 && !syncedTags.contains(id)) {
+            syncedTags.insert(id, i);
+        }
+    }
+    QSet<int> currentTagIds;
     for (const auto& current : data_.tags) {
         const int id = current.id.value_or(-1);
         if (id < 0) {
@@ -901,26 +911,17 @@ AnnotationModel::PatchSet AnnotationModel::buildPatch() const
             patch.create.tags.push_back(copy);
             continue;
         }
-        const auto found = std::find_if(synced_.tags.begin(), synced_.tags.end(),
-                                        [id](const Tag& tag) {
-            return tag.id.value_or(-1) == id;
-        });
-        if (found == synced_.tags.end()) {
+        currentTagIds.insert(id);
+        const auto found = syncedTags.constFind(id);
+        if (found == syncedTags.constEnd()) {
             patch.create.tags.push_back(Tag::fromJson(stripped(current)));
-        } else if (differs(current, *found)) {
+        } else if (differs(current, synced_.tags[*found])) {
             patch.update.tags.push_back(current);
         }
     }
     for (const auto& previous : synced_.tags) {
         const int id = previous.id.value_or(-1);
-        if (id < 0) {
-            continue;
-        }
-        const bool stillPresent = std::any_of(data_.tags.begin(), data_.tags.end(),
-                                              [id](const Tag& tag) {
-            return tag.id.value_or(-1) == id;
-        });
-        if (!stillPresent) {
+        if (id >= 0 && !currentTagIds.contains(id)) {
             patch.remove.tags.push_back(previous);
         }
     }

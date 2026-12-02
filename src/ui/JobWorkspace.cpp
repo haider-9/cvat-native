@@ -444,6 +444,11 @@ JobWorkspace::JobWorkspace(const Job& job, AnnotationsApi* annotations, JobsApi*
     autoPasteTimer_->setSingleShot(true);
     connect(autoPasteTimer_, &QTimer::timeout, this, [this]() { dispatchAutoKey(Qt::Key_V); });
 
+    snapshotTimer_ = new QTimer(this);
+    snapshotTimer_->setSingleShot(true);
+    snapshotTimer_->setInterval(2000);
+    connect(snapshotTimer_, &QTimer::timeout, this, [this]() { saveLocalSnapshot(); });
+
     setupUi();
     connectModel();
     load();
@@ -1137,7 +1142,9 @@ void JobWorkspace::connectModel()
         refreshObjects();
         updateActions();
         updateTitle();
-        saveLocalSnapshot();
+        if (snapshotTimer_) {
+            snapshotTimer_->start();
+        }
     });
     connect(model_, &AnnotationModel::selectionChanged, this, [this]() {
         updateSelectionUi();
@@ -2714,7 +2721,12 @@ void JobWorkspace::saveRemote(std::function<void(bool)> done, bool silent)
 
     saving_ = true;
     updateActions();
-    saveLocalSnapshot();
+    // Do not start a full local snapshot here: queuing the recovery patches
+    // below writes to the same SQLite database, and a large snapshot running
+    // in the background would make the UI thread wait on the write lock.
+    if (snapshotTimer_) {
+        snapshotTimer_->stop();
+    }
     if (recovery_) {
         recovery_->clearJob(job_.id);
     }
@@ -2800,21 +2812,27 @@ void JobWorkspace::saveRemote(std::function<void(bool)> done, bool silent)
             done(true);
         }
 
-        // Reload annotations silently in the background to sync server-assigned
-        // IDs (e.g. newly created shapes get their real id from the server).
-        // If this fails we stay in the already-clean state — no error shown.
-        self->annotations_->get(self->job_.id, [self](Result<LabeledData> reloaded) {
-            if (!self || !reloaded || !self->model_) {
-                return;
-            }
-            if (self->model_->isDirty()) {
-                return;
-            }
-            const int frame = self->model_->currentFrame();
-            self->model_->load(*reloaded, frame);
-            self->model_->markClean();
-            self->refreshObjects();
-        });
+        // Only a create needs the server round-trip: newly created objects get
+        // real ids from the server. Updates and deletes keep their ids, so
+        // reloading the whole job there would just stall large jobs for nothing.
+        const bool hasCreates = std::any_of(
+            operations->cbegin(), operations->cend(),
+            [](const Operation& operation) { return operation.action == PatchAction::Create; });
+        if (hasCreates) {
+            // If this fails we stay in the already-clean state — no error shown.
+            self->annotations_->get(self->job_.id, [self](Result<LabeledData> reloaded) {
+                if (!self || !reloaded || !self->model_) {
+                    return;
+                }
+                if (self->model_->isDirty()) {
+                    return;
+                }
+                const int frame = self->model_->currentFrame();
+                self->model_->load(*reloaded, frame);
+                self->model_->markClean();
+                self->refreshObjects();
+            });
+        }
     };
 
     struct SaveRunner {
@@ -2854,6 +2872,19 @@ void JobWorkspace::saveRemote(std::function<void(bool)> done, bool silent)
 void JobWorkspace::saveLocalSnapshot()
 {
     if (!store_ || !store_->isOpen() || !model_) {
+        return;
+    }
+    // A clean model already matches the server; writing the whole annotation
+    // document again would only create needless database load.
+    if (!model_->isDirty()) {
+        return;
+    }
+    // Defer snapshot writes while a server save owns the database connection;
+    // otherwise the two writers contend and freeze the UI on the lock.
+    if (saving_) {
+        if (snapshotTimer_) {
+            snapshotTimer_->start();
+        }
         return;
     }
     if (snapshotBusy_) {

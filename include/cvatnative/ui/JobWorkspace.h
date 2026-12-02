@@ -146,6 +146,7 @@ private:
     QAction* boxSelectAction_ = nullptr;
     QCheckBox* multiLabelBox_ = nullptr;
     QTimer* autosaveTimer_ = nullptr;
+    QTimer* snapshotTimer_ = nullptr;
     QTimer* frameDebounce_ = nullptr;
     QTimer* autoDrawTimer_ = nullptr;
     QTimer* autoPasteTimer_ = nullptr;

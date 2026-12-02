@@ -45,6 +45,12 @@ application build. An export dialog source file contains annotation and dataset
 export flows, but it is excluded from the CMake target and has no UI entry point;
 dataset export is therefore not reachable in the application.
 
+Saving is scoped to the open job, not the whole project: the client compares
+the job's annotation document with the last synced copy and sends only the
+changed objects as create, update, and delete patches. The document covers every
+frame in that job, so a save can include work from frames other than the one
+currently displayed.
+
 ## Current status
 
 The project builds as C++20 with Qt 6.12 and CMake 4.5 on the target Arch

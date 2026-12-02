@@ -294,6 +294,69 @@ TEST(AnnotationModel, AddTagCreatesFrameTagAndUndo)
     EXPECT_TRUE(model.visibleTags().isEmpty());
 }
 
+TEST(AnnotationModel, BuildPatchReportsOnlyChangedObjects)
+{
+    AnnotationModel model;
+    model.load(LabeledData::fromJson(sampleData()), 0);
+    EXPECT_FALSE(model.buildPatch().any());
+
+    const Shape original = model.data().shapes[0];
+    Shape modified = original;
+    modified.points = {1, 2, 3, 4};
+    ASSERT_TRUE(model.updateVisibleShape(model.keyForShape(original), modified));
+
+    auto patch = model.buildPatch();
+    ASSERT_TRUE(patch.hasUpdate());
+    ASSERT_FALSE(patch.hasCreate());
+    ASSERT_FALSE(patch.hasRemove());
+    ASSERT_EQ(patch.update.shapes.size(), 1);
+    EXPECT_EQ(patch.update.shapes[0].id, original.id);
+    EXPECT_EQ(patch.update.shapes[0].points, modified.points);
+
+    model.markClean();
+    ASSERT_TRUE(model.removeObject(model.keyForShape(original)));
+    patch = model.buildPatch();
+    ASSERT_TRUE(patch.hasRemove());
+    ASSERT_FALSE(patch.hasUpdate());
+    ASSERT_EQ(patch.remove.shapes.size(), 1);
+    EXPECT_EQ(patch.remove.shapes[0].id, original.id);
+
+    model.markClean();
+    Shape created;
+    created.labelId = 1;
+    created.type = QStringLiteral("rectangle");
+    created.points = {5, 6, 7, 8};
+    created.frame = 0;
+    model.addShape(created);
+    patch = model.buildPatch();
+    ASSERT_TRUE(patch.hasCreate());
+    ASSERT_FALSE(patch.hasUpdate());
+    ASSERT_FALSE(patch.hasRemove());
+    ASSERT_EQ(patch.create.shapes.size(), 1);
+    EXPECT_FALSE(patch.create.shapes[0].id.has_value());
+}
+
+TEST(AnnotationModel, BuildPatchHandlesTracksAndTags)
+{
+    AnnotationModel model;
+    model.load(LabeledData::fromJson(sampleData()), 0);
+
+    Tag tag;
+    tag.labelId = 2;
+    tag.frame = 0;
+    model.addTag(tag);
+    auto patch = model.buildPatch();
+    ASSERT_TRUE(patch.hasCreate());
+    ASSERT_EQ(patch.create.tags.size(), 1);
+    EXPECT_FALSE(patch.create.tags[0].id.has_value());
+
+    model.markClean();
+    ASSERT_TRUE(model.removeObject(model.keyForTag(model.data().tags[0])));
+    patch = model.buildPatch();
+    ASSERT_TRUE(patch.hasRemove());
+    ASSERT_EQ(patch.remove.tags.size(), 1);
+}
+
 TEST(Annotation, CopiedTemplateDimensionAndPlacement)
 {
     Shape shape;
