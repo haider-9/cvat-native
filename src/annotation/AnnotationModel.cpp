@@ -201,27 +201,35 @@ bool differs(const Shape& a, const Shape& b) { return !(a == b); }
 bool differs(const Track& a, const Track& b) { return !(a == b); }
 bool differs(const Tag& a, const Tag& b) { return !(a == b); }
 
-template <typename T, typename KeyForItem, typename AssignDelta>
-void appendDeltas(const QVector<T>& before, const QVector<T>& after,
-                  KeyForItem keyForItem, AssignDelta assignDelta,
-                  QVector<ShapeDelta>& deltas)
+template <typename T, typename IdForItem, typename KeyForId, typename AssignDelta>
+void appendTouchedDeltas(const QVector<T>& before, const QVector<T>& after,
+                         const QSet<int>& touchedIds, IdForItem idForItem,
+                         KeyForId keyForId, AssignDelta assignDelta,
+                         QVector<ShapeDelta>& deltas)
 {
-    QHash<QString, int> beforeIndexes;
-    QHash<QString, int> afterIndexes;
-    QSet<QString> keys;
+    if (touchedIds.isEmpty()) {
+        return;
+    }
+    // Only the ids touched by the current edit are indexed. Walking the two
+    // vectors is still linear, but it avoids building a key string and hash
+    // entry for every object in the job on every mouse release.
+    QHash<int, int> beforeIndexes;
+    QHash<int, int> afterIndexes;
     for (int i = 0; i < before.size(); ++i) {
-        const QString key = keyForItem(before[i]);
-        beforeIndexes.insert(key, i);
-        keys.insert(key);
+        const int id = idForItem(before[i]);
+        if (touchedIds.contains(id)) {
+            beforeIndexes.insert(id, i);
+        }
     }
     for (int i = 0; i < after.size(); ++i) {
-        const QString key = keyForItem(after[i]);
-        afterIndexes.insert(key, i);
-        keys.insert(key);
+        const int id = idForItem(after[i]);
+        if (touchedIds.contains(id)) {
+            afterIndexes.insert(id, i);
+        }
     }
-    for (const QString& key : keys) {
-        const int beforeIndex = beforeIndexes.value(key, -1);
-        const int afterIndex = afterIndexes.value(key, -1);
+    for (const int id : touchedIds) {
+        const int beforeIndex = beforeIndexes.value(id, -1);
+        const int afterIndex = afterIndexes.value(id, -1);
         std::optional<T> beforeValue;
         std::optional<T> afterValue;
         if (beforeIndex >= 0) beforeValue = before[beforeIndex];
@@ -230,7 +238,7 @@ void appendDeltas(const QVector<T>& before, const QVector<T>& after,
             continue;
         }
         ShapeDelta delta;
-        delta.key = key;
+        delta.key = keyForId(id);
         delta.beforeIndex = beforeIndex;
         delta.afterIndex = afterIndex;
         assignDelta(delta, beforeValue, afterValue);
@@ -238,30 +246,49 @@ void appendDeltas(const QVector<T>& before, const QVector<T>& after,
     }
 }
 
-QVector<ShapeDelta> makeDeltas(const LabeledData& before, const LabeledData& after)
+QVector<ShapeDelta> makeDeltas(const LabeledData& before, const LabeledData& after,
+                               const QSet<QString>& touchedKeys)
 {
+    QSet<int> shapeIds;
+    QSet<int> trackIds;
+    QSet<int> tagIds;
+    for (const QString& key : touchedKeys) {
+        if (key.size() < 3) {
+            continue;
+        }
+        const int id = key.mid(2).toInt();
+        const QChar kind = key.at(0);
+        if (kind == QLatin1Char('s')) {
+            shapeIds.insert(id);
+        } else if (kind == QLatin1Char('t')) {
+            trackIds.insert(id);
+        } else if (kind == QLatin1Char('g')) {
+            tagIds.insert(id);
+        }
+    }
+
     QVector<ShapeDelta> deltas;
-    appendDeltas(before.shapes, after.shapes,
-                 [](const Shape& shape) {
-        return QStringLiteral("s:%1").arg(shape.id.value_or(0));
-    }, [](ShapeDelta& delta, const std::optional<Shape>& oldValue,
-         const std::optional<Shape>& newValue) {
+    appendTouchedDeltas(before.shapes, after.shapes, shapeIds,
+                        [](const Shape& shape) { return shape.id.value_or(0); },
+                        [](int id) { return QStringLiteral("s:%1").arg(id); },
+                        [](ShapeDelta& delta, const std::optional<Shape>& oldValue,
+                           const std::optional<Shape>& newValue) {
         delta.before = oldValue;
         delta.after = newValue;
     }, deltas);
-    appendDeltas(before.tracks, after.tracks,
-                 [](const Track& track) {
-        return QStringLiteral("t:%1").arg(track.id.value_or(0));
-    }, [](ShapeDelta& delta, const std::optional<Track>& oldValue,
-         const std::optional<Track>& newValue) {
+    appendTouchedDeltas(before.tracks, after.tracks, trackIds,
+                        [](const Track& track) { return track.id.value_or(0); },
+                        [](int id) { return QStringLiteral("t:%1").arg(id); },
+                        [](ShapeDelta& delta, const std::optional<Track>& oldValue,
+                           const std::optional<Track>& newValue) {
         delta.beforeTrack = oldValue;
         delta.afterTrack = newValue;
     }, deltas);
-    appendDeltas(before.tags, after.tags,
-                 [](const Tag& tag) {
-        return QStringLiteral("g:%1").arg(tag.id.value_or(0));
-    }, [](ShapeDelta& delta, const std::optional<Tag>& oldValue,
-         const std::optional<Tag>& newValue) {
+    appendTouchedDeltas(before.tags, after.tags, tagIds,
+                        [](const Tag& tag) { return tag.id.value_or(0); },
+                        [](int id) { return QStringLiteral("g:%1").arg(id); },
+                        [](ShapeDelta& delta, const std::optional<Tag>& oldValue,
+                           const std::optional<Tag>& newValue) {
         delta.beforeTag = oldValue;
         delta.afterTag = newValue;
     }, deltas);
@@ -398,17 +425,24 @@ void AnnotationModel::setCurrentFrame(int frame)
 void AnnotationModel::beginMutation()
 {
     mutationBefore_ = data_;
+    mutationKeys_.clear();
+}
+
+void AnnotationModel::touchMutation(const QString& key)
+{
+    mutationKeys_.insert(key);
 }
 
 void AnnotationModel::endMutation()
 {
-    const QVector<ShapeDelta> deltas = makeDeltas(mutationBefore_, data_);
+    QVector<ShapeDelta> deltas = makeDeltas(mutationBefore_, data_, mutationKeys_);
     mutationBefore_ = {};
+    mutationKeys_.clear();
     if (deltas.isEmpty()) {
         return;
     }
     ++revision_;
-    undoStack_.push(new ShapeChangeCommand(this, deltas));
+    undoStack_.push(new ShapeChangeCommand(this, std::move(deltas)));
     setDirty(true);
     emit changed();
 }
@@ -682,7 +716,9 @@ void AnnotationModel::addShapes(const QVector<Shape>& shapes)
         shape.frame = currentFrame_;
         shape.zOrder = nextZOrder();
         data_.shapes.push_back(shape);
-        keys.insert(keyForShape(shape));
+        const QString key = keyForShape(shape);
+        keys.insert(key);
+        touchMutation(key);
     }
     selection_ = keys;
     endMutation();
@@ -695,6 +731,7 @@ void AnnotationModel::addTag(Tag tag)
     tag.id = nextLocalId_--;
     tag.frame = currentFrame_;
     data_.tags.push_back(tag);
+    touchMutation(keyForTag(tag));
     endMutation();
 }
 
@@ -728,6 +765,7 @@ int AnnotationModel::updateVisibleShapes(const QVector<QPair<QString, Shape>>& u
             *target = shape;
             target->id = persistedId;
             target->frame = currentFrame_;
+            touchMutation(key);
             ++changed;
         } else if (kind == QLatin1Char('t')) {
             Track* track = trackById(id);
@@ -758,11 +796,13 @@ int AnnotationModel::updateVisibleShapes(const QVector<QPair<QString, Shape>>& u
                     return a.frame < b.frame;
                 });
             }
+            touchMutation(key);
             ++changed;
         }
     }
     if (changed == 0) {
         mutationBefore_ = {};
+        mutationKeys_.clear();
         return 0;
     }
     endMutation();
@@ -793,21 +833,30 @@ bool AnnotationModel::removeObjects(const QSet<QString>& keys)
                                               [id](const Shape& shape) {
                 return shape.id.value_or(0) == id;
             }), data_.shapes.end());
-            removed = removed || data_.shapes.size() != oldSize;
+            if (data_.shapes.size() != oldSize) {
+                removed = true;
+                touchMutation(key);
+            }
         } else if (kind == QLatin1Char('t')) {
             const auto oldSize = data_.tracks.size();
             data_.tracks.erase(std::remove_if(data_.tracks.begin(), data_.tracks.end(),
                                               [id](const Track& track) {
                 return track.id.value_or(0) == id;
             }), data_.tracks.end());
-            removed = removed || data_.tracks.size() != oldSize;
+            if (data_.tracks.size() != oldSize) {
+                removed = true;
+                touchMutation(key);
+            }
         } else if (kind == QLatin1Char('g')) {
             const auto oldSize = data_.tags.size();
             data_.tags.erase(std::remove_if(data_.tags.begin(), data_.tags.end(),
                                             [id](const Tag& tag) {
                 return tag.id.value_or(0) == id;
             }), data_.tags.end());
-            removed = removed || data_.tags.size() != oldSize;
+            if (data_.tags.size() != oldSize) {
+                removed = true;
+                touchMutation(key);
+            }
         }
     }
     if (!removed) {
@@ -849,6 +898,7 @@ bool AnnotationModel::setObjectLabel(const QString& key, int labelId)
     if (!changedValue) {
         return false;
     }
+    touchMutation(key);
     endMutation();
     return true;
 }
@@ -870,16 +920,19 @@ int AnnotationModel::setObjectLabels(const QSet<QString>& keys, int labelId)
         if (kind == QLatin1Char('s')) {
             if (Shape* shape = shapeById(id); shape && shape->labelId != labelId) {
                 shape->labelId = labelId;
+                touchMutation(key);
                 ++changed;
             }
         } else if (kind == QLatin1Char('t')) {
             if (Track* track = trackById(id); track && track->labelId != labelId) {
                 track->labelId = labelId;
+                touchMutation(key);
                 ++changed;
             }
         } else if (kind == QLatin1Char('g')) {
             if (Tag* tag = tagById(id); tag && tag->labelId != labelId) {
                 tag->labelId = labelId;
+                touchMutation(key);
                 ++changed;
             }
         }
@@ -923,6 +976,7 @@ bool AnnotationModel::setObjectAttributes(const QString& key,
     if (!changedValue) {
         return false;
     }
+    touchMutation(key);
     endMutation();
     return true;
 }
@@ -955,6 +1009,7 @@ bool AnnotationModel::setObjectOccluded(const QString& key, bool occluded)
     if (!changedValue) {
         return false;
     }
+    touchMutation(key);
     endMutation();
     return true;
 }

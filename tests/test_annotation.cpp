@@ -275,6 +275,62 @@ TEST(AnnotationModel, BatchRelabelChangesOnlyClassAndUndoesAsOneStep)
     EXPECT_EQ(reverted[1].shape.labelId, 2);
 }
 
+TEST(AnnotationModel, EveryMutationUndoesOnlyTheTouchedObject)
+{
+    AnnotationModel model;
+    model.load(LabeledData::fromJson(sampleData()), 0);
+    const Shape original = model.data().shapes[0];
+    const QString key = model.keyForShape(original);
+    ASSERT_TRUE(model.visibleShape(key).has_value());
+
+    Shape moved = original;
+    moved.points = {11, 21, 111, 221};
+    ASSERT_TRUE(model.updateVisibleShape(key, moved));
+    ASSERT_TRUE(model.undo());
+    EXPECT_EQ(model.visibleShape(key)->shape.points, original.points);
+    ASSERT_TRUE(model.redo());
+
+    const QVector<AttributeValue> attributes{{5, QStringLiteral("rain")}};
+    ASSERT_TRUE(model.setObjectAttributes(key, attributes));
+    ASSERT_TRUE(model.undo());
+    EXPECT_EQ(model.visibleShape(key)->shape.attributes, original.attributes);
+
+    ASSERT_TRUE(model.setObjectOccluded(key, true));
+    ASSERT_TRUE(model.undo());
+    EXPECT_EQ(model.visibleShape(key)->shape.occluded, original.occluded);
+
+    ASSERT_TRUE(model.removeObject(key));
+    EXPECT_FALSE(model.visibleShape(key).has_value());
+    ASSERT_TRUE(model.undo());
+    ASSERT_TRUE(model.visibleShape(key).has_value());
+
+    Shape created;
+    created.labelId = 1;
+    created.type = QStringLiteral("rectangle");
+    created.points = {40, 40, 60, 60};
+    model.addShape(created);
+    const auto visibleAfterAdd = model.visibleShapes();
+    ASSERT_EQ(visibleAfterAdd.size(), 3);
+    ASSERT_TRUE(model.undo());
+    EXPECT_EQ(model.visibleShapes().size(), 2);
+}
+
+TEST(AnnotationModel, TrackUpdatesUndoAsOneStep)
+{
+    AnnotationModel model;
+    model.load(LabeledData::fromJson(sampleData()), 0);
+    const QString key = model.keyForTrack(model.data().tracks[0]);
+    const auto before = model.visibleShape(key);
+    ASSERT_TRUE(before.has_value());
+
+    Shape moved = before->shape;
+    moved.points = {5, 5, 15, 15};
+    ASSERT_TRUE(model.updateVisibleShape(key, moved));
+    ASSERT_TRUE(model.undo());
+    ASSERT_TRUE(model.visibleShape(key).has_value());
+    EXPECT_EQ(model.visibleShape(key)->shape.points, before->shape.points);
+}
+
 TEST(AnnotationModel, AddTagCreatesFrameTagAndUndo)
 {
     AnnotationModel model;

@@ -1694,12 +1694,13 @@ void JobWorkspace::copyLabel()
             QRectF box;
         };
         QVector<Entry> entries;
-        for (const QString& key : selection) {
-            const auto visible = model_->visibleShape(key);
-            if (!visible) {
-                continue; // tags have no copyable geometry
+        // One visible snapshot for the whole selection. Tags have no copyable
+        // geometry, so only visible shapes are considered.
+        for (const auto& visible : model_->visibleShapes()) {
+            if (!selection.contains(visible.key)) {
+                continue;
             }
-            const Shape& shape = visible->shape;
+            const Shape& shape = visible.shape;
             const QRectF box = Geometry::bounds(shape.points);
             entries.push_back({templateFromShape(shape, model_->label(shape.labelId), box, QPointF()), box});
         }
@@ -1796,12 +1797,15 @@ void JobWorkspace::copyAnnotations()
     }
     QJsonArray shapes;
     QJsonArray bridgeClip;
-    for (const QString& key : model_->selection()) {
-        const auto visible = model_->visibleShape(key);
-        if (!visible) {
+    const QSet<QString> selection = model_->selection();
+    // Resolve the whole selection from one visible-shape snapshot. Calling
+    // visibleShape() per key rebuilt the full visible list for every selected
+    // annotation, which made copying a large selection take seconds.
+    for (const auto& visible : model_->visibleShapes()) {
+        if (!selection.contains(visible.key)) {
             continue;
         }
-        Shape shape = visible->shape;
+        Shape shape = visible.shape;
         shape.id.reset();
         shape.frame = model_->currentFrame();
         shapes.push_back(shape.toJson());
@@ -2468,11 +2472,16 @@ void JobWorkspace::showRelabelDialog(bool selectedOnly)
                 dialog.accept();
                 return;
             }
+            // Collect first and relabel in one model mutation. Calling
+            // setObjectLabel per object rebuilt the whole canvas and object
+            // list once per annotation and made large frames appear to freeze.
+            QSet<QString> keys;
             for (const auto& visible : model_->visibleShapes()) {
                 if (visible.shape.labelId == source) {
-                    changed += model_->setObjectLabel(visible.key, target) ? 1 : 0;
+                    keys.insert(visible.key);
                 }
             }
+            changed = model_->setObjectLabels(keys, target);
         }
         if (changed == 0) {
             setStatus(QStringLiteral("No classes were changed"));

@@ -136,6 +136,7 @@ private:
 
     void beginMutation();
     void endMutation();
+    void touchMutation(const QString& key);
     void applyDeltas(const QVector<ShapeDelta>& deltas, bool reverse);
     void setDirty(bool dirty);
     Shape* shapeById(int id);
@@ -150,6 +151,7 @@ private:
     QVector<Label> labels_;
     QUndoStack undoStack_;
     LabeledData mutationBefore_;
+    QSet<QString> mutationKeys_;
     QSet<QString> selection_;
     QSet<int> hiddenLabels_;
     int currentFrame_ = 0;
