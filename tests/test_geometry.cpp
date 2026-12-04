@@ -45,6 +45,9 @@ TEST(Geometry, HitTestRectangleAndPolygon)
     EXPECT_TRUE(Geometry::hitTest(rectangle, 50, 25, 2));
     EXPECT_TRUE(Geometry::hitTest(rectangle, 101, 25, 2));
     EXPECT_FALSE(Geometry::hitTest(rectangle, 110, 25, 2));
+    EXPECT_FALSE(Geometry::hitTest(rectangle, 1000, 1, 2));
+    EXPECT_FALSE(Geometry::hitTest(rectangle, 1, 1000, 2));
+    EXPECT_FALSE(Geometry::hitTest(rectangle, 102, 52, 2));
 
     Shape polygon;
     polygon.type = QStringLiteral("polygon");
@@ -70,4 +73,13 @@ TEST(Geometry, RotatedRectangle)
     EXPECT_NEAR(corners[1], 0, 1e-9);
     EXPECT_NEAR(corners[2], 10, 1e-9);
     EXPECT_NEAR(corners[3], 10, 1e-9);
+}
+
+TEST(Geometry, HitTestPointsIndividually)
+{
+    Shape points;
+    points.type = QStringLiteral("points");
+    points.points = {0, 0, 100, 0};
+    EXPECT_TRUE(Geometry::hitTest(points, 0, 1, 2));
+    EXPECT_FALSE(Geometry::hitTest(points, 50, 0, 2));
 }

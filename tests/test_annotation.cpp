@@ -417,7 +417,7 @@ TEST(AnnotationModel, HitCandidatesPreferSmallShapesOverBackgroundBoxes)
     EXPECT_EQ(inside[3], QStringLiteral("s:11"));
 
     // Outside the small objects the background box is the only candidate.
-    auto outside = model.hitCandidates(900, 900, 4.0);
+    auto outside = model.hitCandidates(900, 101, 4.0);
     ASSERT_EQ(outside.size(), 1);
     EXPECT_EQ(outside[0], QStringLiteral("s:11"));
 }

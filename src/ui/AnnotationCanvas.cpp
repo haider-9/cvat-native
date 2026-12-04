@@ -659,13 +659,12 @@ void AnnotationCanvas::beginMoveOrResize(AnnotationItem* item, const QPointF& sc
                                           bool additive)
 {
     const QString key = item->key();
-    const bool alreadySelected = model_->selection().contains(key);
     if (additive) {
         model_->toggleSelection(key);
         if (!model_->selection().contains(key)) {
             return;
         }
-    } else if (!alreadySelected) {
+    } else {
         model_->selectOnly(key);
     }
     updateSelectionVisuals();
@@ -807,15 +806,7 @@ void AnnotationCanvas::mousePressEvent(QMouseEvent* event)
 
     if (tool_ == CanvasTool::Select) {
         const bool additive = event->modifiers() & Qt::ControlModifier;
-        const QVector<QString> candidates = hitCandidates(scenePosition);
-        AnnotationItem* item = nullptr;
-        if (!candidates.isEmpty()) {
-            // Candidates are ordered most-specific first, so a small object
-            // wins over a full-frame background box that happens to cover the
-            // same point. No cycling: a click always selects the same object.
-            item = itemForKey(candidates.first());
-        }
-        if (item) {
+        if (AnnotationItem* item = annotationAt(scenePosition)) {
             beginMoveOrResize(item, scenePosition, additive);
         } else {
             if (!(event->modifiers() & Qt::ControlModifier)) {
@@ -953,10 +944,19 @@ void AnnotationCanvas::mouseReleaseEvent(QMouseEvent* event)
     }
 
     if (interaction_ == Interaction::SelectArea) {
-        // Drag selection finishes on release. A click without dragging keeps the
-        // pending corner so a second click can complete the area.
-        if (areaDrag_ && event->button() == Qt::LeftButton) {
+        if (event->button() != Qt::LeftButton) {
+            return;
+        }
+        if (areaDrag_) {
             finishAreaSelection(mapToScene(event->position().toPoint()));
+        } else if (AnnotationItem* item = annotationAt(creationStart_)) {
+            clearPendingCreation();
+            interaction_ = Interaction::None;
+            if (areaSelectionAdditive_) {
+                model_->toggleSelection(item->key());
+            } else {
+                model_->selectOnly(item->key());
+            }
         }
         return;
     }
@@ -989,6 +989,10 @@ void AnnotationCanvas::mouseDoubleClickEvent(QMouseEvent* event)
 {
     if (!pendingPoints_.isEmpty()) {
         finishPolygon();
+        return;
+    }
+    if (event->button() == Qt::LeftButton && model_ && tool_ == CanvasTool::Select) {
+        mousePressEvent(event);
         return;
     }
     QGraphicsView::mouseDoubleClickEvent(event);

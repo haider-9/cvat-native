@@ -83,17 +83,9 @@ double Geometry::distanceToShape(const Shape& shape, double x, double y)
     if (type == QStringLiteral("rectangle") || type == QStringLiteral("ellipse") ||
         type == QStringLiteral("cuboid") || type == QStringLiteral("mask")) {
         const RectD rect = rectangle(shape.points);
-        if (x >= rect.x && x <= rect.x + rect.width && y >= rect.y &&
-            y <= rect.y + rect.height) {
-            return 0.0;
-        }
-        const double left = std::abs(x - rect.x);
-        const double right = std::abs(x - (rect.x + rect.width));
-        const double top = std::abs(y - rect.y);
-        const double bottom = std::abs(y - (rect.y + rect.height));
-        const double dx = std::min(left, right);
-        const double dy = std::min(top, bottom);
-        return std::min(dx, dy);
+        const double dx = std::max({rect.x - x, 0.0, x - (rect.x + rect.width)});
+        const double dy = std::max({rect.y - y, 0.0, y - (rect.y + rect.height)});
+        return std::hypot(dx, dy);
     }
 
     const bool closed = type == QStringLiteral("polygon") ||
@@ -103,7 +95,8 @@ double Geometry::distanceToShape(const Shape& shape, double x, double y)
     }
     double best = tolerance;
     const qsizetype count = shape.points.size() / 2;
-    const qsizetype segments = closed ? count : count - 1;
+    const qsizetype segments = type == QStringLiteral("points") ? 0
+        : closed ? count : count - 1;
     for (qsizetype i = 0; i < segments; ++i) {
         const qsizetype next = (i + 1) % count;
         best = std::min(best, distanceToSegment(x, y, shape.points[i * 2],

@@ -1108,6 +1108,11 @@ void JobWorkspace::setupUi()
         }
         focusObjectItem(current);
     });
+    connect(objectList_, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+        if (model_) {
+            model_->selectOnly(item->data(Qt::UserRole).toString());
+        }
+    });
     connect(objectList_, &QListWidget::itemDoubleClicked, this,
             [focusObjectItem](QListWidgetItem* item) { focusObjectItem(item); });
     connect(labelPanel_, &LabelPanel::labelDoubleClicked, this, [this](int labelId) {
@@ -1401,6 +1406,21 @@ void JobWorkspace::updateSelectionUi()
         return;
     }
     const QString key = selectedKey();
+    const auto selected = model_->selection();
+    {
+        const QSignalBlocker blocker(objectList_);
+        QListWidgetItem* current = nullptr;
+        for (int row = 0; row < objectList_->count(); ++row) {
+            auto* item = objectList_->item(row);
+            const QString itemKey = item->data(Qt::UserRole).toString();
+            item->setSelected(selected.contains(itemKey));
+            if (itemKey == key) {
+                current = item;
+            }
+        }
+        objectList_->setCurrentItem(current, QItemSelectionModel::NoUpdate);
+    }
+
     if (key.isEmpty()) {
         labelPanel_->clearObject();
         return;
@@ -1429,16 +1449,6 @@ void JobWorkspace::updateSelectionUi()
             }
         }
     }
-
-    const auto selected = model_->selection();
-    QSignalBlocker blocker(objectList_);
-    for (int row = 0; row < objectList_->count(); ++row) {
-        auto* item = objectList_->item(row);
-        item->setSelected(selected.contains(item->data(Qt::UserRole).toString()));
-        if (item->data(Qt::UserRole).toString() == key) {
-            objectList_->setCurrentItem(item);
-        }
-    }
 }
 
 QString JobWorkspace::selectedKey() const
@@ -1446,7 +1456,13 @@ QString JobWorkspace::selectedKey() const
     if (!model_ || model_->selection().isEmpty()) {
         return {};
     }
-    return *model_->selection().constBegin();
+    if (const auto* current = objectList_->currentItem()) {
+        const QString key = current->data(Qt::UserRole).toString();
+        if (model_->selection().contains(key)) {
+            return key;
+        }
+    }
+    return *std::min_element(model_->selection().cbegin(), model_->selection().cend());
 }
 
 void JobWorkspace::stepActiveLabel(int step)
