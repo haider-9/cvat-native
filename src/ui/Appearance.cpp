@@ -34,39 +34,50 @@ const SystemAppearance& systemAppearance()
 
 QPalette darkPalette()
 {
-    const QColor window(53, 53, 53);
-    const QColor base(35, 35, 35);
-    const QColor text(235, 235, 235);
-    const QColor highlight(42, 130, 218);
-    const QColor disabled(127, 127, 127);
+    const QColor window(32, 38, 49);
+    const QColor base(22, 27, 36);
+    const QColor text(232, 237, 245);
+    const QColor highlight(56, 91, 199);
+    const QColor disabled(134, 146, 164);
 
     QPalette palette;
     palette.setColor(QPalette::Window, window);
     palette.setColor(QPalette::WindowText, text);
     palette.setColor(QPalette::Base, base);
-    palette.setColor(QPalette::AlternateBase, window);
+    palette.setColor(QPalette::AlternateBase, QColor(27, 33, 43));
+    palette.setColor(QPalette::Mid, QColor(64, 75, 94));
+    palette.setColor(QPalette::Midlight, QColor(48, 58, 74));
     palette.setColor(QPalette::ToolTipBase, window);
     palette.setColor(QPalette::ToolTipText, text);
     palette.setColor(QPalette::Text, text);
-    palette.setColor(QPalette::Button, window);
+    palette.setColor(QPalette::Button, QColor(39, 47, 60));
     palette.setColor(QPalette::ButtonText, text);
     palette.setColor(QPalette::BrightText, Qt::red);
-    palette.setColor(QPalette::Link, highlight);
+    palette.setColor(QPalette::Link, QColor(147, 178, 255));
     palette.setColor(QPalette::Highlight, highlight);
-    palette.setColor(QPalette::HighlightedText, Qt::black);
+    palette.setColor(QPalette::HighlightedText, Qt::white);
     palette.setColor(QPalette::PlaceholderText, QColor(160, 160, 160));
     palette.setColor(QPalette::Disabled, QPalette::WindowText, disabled);
     palette.setColor(QPalette::Disabled, QPalette::Text, disabled);
     palette.setColor(QPalette::Disabled, QPalette::ButtonText, disabled);
+    palette.setColor(QPalette::Disabled, QPalette::Highlight, window);
+    palette.setColor(QPalette::Disabled, QPalette::HighlightedText, disabled);
     return palette;
 }
 
 QPalette lightPalette()
 {
-    // The Fusion style's standard palette is a consistent light scheme that
-    // does not depend on the desktop environment.
     const std::unique_ptr<QStyle> fusion(QStyleFactory::create(QStringLiteral("Fusion")));
-    return fusion ? fusion->standardPalette() : QPalette();
+    QPalette palette = fusion ? fusion->standardPalette() : QPalette();
+    palette.setColor(QPalette::Window, QColor(245, 247, 251));
+    palette.setColor(QPalette::AlternateBase, QColor(247, 249, 252));
+    palette.setColor(QPalette::Button, QColor(250, 251, 253));
+    palette.setColor(QPalette::Mid, QColor(198, 207, 221));
+    palette.setColor(QPalette::Midlight, QColor(225, 231, 241));
+    palette.setColor(QPalette::Link, QColor(43, 75, 174));
+    palette.setColor(QPalette::Highlight, QColor(52, 84, 186));
+    palette.setColor(QPalette::HighlightedText, Qt::white);
+    return palette;
 }
 
 } // namespace

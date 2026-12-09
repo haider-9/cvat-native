@@ -6,8 +6,8 @@
 #include "cvatnative/api/TasksApi.h"
 #include "cvatnative/storage/LocalStore.h"
 
-#include <QDateTime>
 #include <QComboBox>
+#include <QDateTime>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QJsonArray>
@@ -34,7 +34,15 @@ QTableWidget* makeTable(const QStringList& headers, QWidget* parent)
     auto* table = new QTableWidget(0, headers.size(), parent);
     table->setHorizontalHeaderLabels(headers);
     table->horizontalHeader()->setStretchLastSection(false);
+    table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     table->verticalHeader()->setVisible(false);
+    table->verticalHeader()->setDefaultSectionSize(table->fontMetrics().height() + 16);
+    table->setShowGrid(false);
+    table->setStyleSheet(QStringLiteral(
+        "QHeaderView { background: palette(window); }"
+        "QHeaderView::section { background: palette(window); color: palette(window-text);"
+        " padding: 5px 8px; border: 0; border-bottom: 1px solid palette(mid); font-weight: 600; }"
+        "QTableWidget::item { padding-left: 8px; padding-right: 8px; }"));
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -94,7 +102,10 @@ DashboardPage::DashboardPage(ProjectsApi* projects, TasksApi* tasks, JobsApi* jo
       store_(store)
 {
     auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(20, 16, 20, 12);
+    layout->setSpacing(12);
     auto* toolbar = new QHBoxLayout;
+    toolbar->setSpacing(8);
 
     searchEdit_ = new QLineEdit(this);
     searchEdit_->setPlaceholderText(QStringLiteral("Search jobs…"));
@@ -113,22 +124,22 @@ DashboardPage::DashboardPage(ProjectsApi* projects, TasksApi* tasks, JobsApi* jo
     layout->addLayout(toolbar);
 
     tabs_ = new QTabWidget(this);
+    tabs_->setStyleSheet(QStringLiteral(
+        "QTabWidget::pane { border: 1px solid palette(mid); }"
+        "QTabBar::tab { padding: 8px 16px 6px; border-bottom: 2px solid transparent; }"
+        "QTabBar::tab:hover { background: palette(alternate-base); }"
+        "QTabBar::tab:selected { border-bottom-color: palette(highlight); }"));
 
     // Landing page: a local history of everything the user has opened. It is
     // first in the tab bar and is the page shown when the dashboard opens.
     homePage_ = new QWidget(tabs_);
     auto* homeLayout = new QVBoxLayout(homePage_);
-    homeLayout->setContentsMargins(12, 12, 12, 12);
-    homeLayout->setSpacing(8);
-    auto* welcome = new QLabel(QStringLiteral(
-        "<h2>Welcome back</h2>"
-        "<span style='color:#888;'>Pick up where you left off — your recently opened projects, tasks and jobs are below.</span>"),
-        homePage_);
-    welcome->setWordWrap(true);
-    homeLayout->addWidget(welcome);
+    homeLayout->setContentsMargins(16, 16, 16, 12);
+    homeLayout->setSpacing(10);
 
     auto* historyHeader = new QHBoxLayout;
-    historyHeader->addWidget(new QLabel(QStringLiteral("<b>Recent activity</b>"), homePage_), 1);
+    historyHeader->addWidget(
+        new QLabel(QStringLiteral("<h2>Recent activity</h2>"), homePage_), 1);
     clearHistoryButton_ = new QPushButton(QStringLiteral("Clear history"), homePage_);
     clearHistoryButton_->setToolTip(QStringLiteral("Forget all locally recorded recent activity"));
     historyHeader->addWidget(clearHistoryButton_);
@@ -144,7 +155,7 @@ DashboardPage::DashboardPage(ProjectsApi* projects, TasksApi* tasks, JobsApi* jo
     historyTable_->setColumnWidth(3, 140);
     homeLayout->addWidget(historyTable_, 1);
     homeLayout->addWidget(new QLabel(QStringLiteral(
-        "Double-click a row to jump back to it. Job history also records its task and project."), homePage_));
+        "Double-click an entry to reopen it."), homePage_));
     tabs_->addTab(homePage_, QStringLiteral("Home"));
 
     projectTable_ = makeTable({QStringLiteral("Name"), QStringLiteral("Status"),
@@ -711,8 +722,7 @@ void DashboardPage::refreshHistory()
         historyTable_->setItem(row, 2, item(entry.context));
         historyTable_->setItem(row, 3, item(timeAgo(entry.viewedAt)));
     }
-    statusLabel_->setStyleSheet(QStringLiteral("color: #888;"));
-    statusLabel_->setText(QStringLiteral("%1 recent item(s)").arg(history_.size()));
+    statusLabel_->clear();
     updatePager();
 }
 

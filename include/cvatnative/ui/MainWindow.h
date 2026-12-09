@@ -44,6 +44,7 @@ public:
     ~MainWindow() override;
 
 protected:
+    void changeEvent(QEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
 
 private:
@@ -100,6 +101,7 @@ private:
     QLabel* sessionLabel_ = nullptr;
 
     QAction* logoutAction_ = nullptr;
+    QAction* fullscreenAction_ = nullptr;
     QAction* dashboardAction_ = nullptr;
     QAction* updateAction_ = nullptr;
 

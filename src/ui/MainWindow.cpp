@@ -174,6 +174,15 @@ void MainWindow::setupUi()
     });
     viewMenu->addAction(dashboardAction_);
 
+    fullscreenAction_ = viewMenu->addAction(QStringLiteral("Fullscreen"));
+    fullscreenAction_->setShortcut(QKeySequence(Qt::Key_F11));
+    fullscreenAction_->setToolTip(QStringLiteral("Toggle fullscreen (F11)"));
+    connect(fullscreenAction_, &QAction::triggered, this, [this]() {
+        auto state = windowState();
+        state.setFlag(Qt::WindowFullScreen, !isFullScreen());
+        setWindowState(state);
+    });
+
     auto* helpMenu = menuBar()->addMenu(QStringLiteral("&Help"));
     updateAction_ = makeAction(Icon::Update, QStringLiteral("Check for &Updates…"), this);
     updateAction_->setToolTip(QStringLiteral("Check GitHub Releases for a newer version"));
@@ -351,6 +360,7 @@ void MainWindow::openJob(const Job& job)
 
     workspace_ = new JobWorkspace(job, annotationsApi_.get(), jobsApi_.get(),
                                   labelsApi_.get(), media_, recovery_.get(), store_.get(), this);
+    workspace_->addFullscreenControl(fullscreenAction_);
     connect(workspace_, &JobWorkspace::backRequested, this, [this]() {
         openDashboard();
         dashboard_->refresh();
@@ -579,6 +589,15 @@ QString MainWindow::displayUser() const
     }
     const QString configured = Settings::instance().username();
     return configured.isEmpty() ? QStringLiteral("unknown user") : configured;
+}
+
+void MainWindow::changeEvent(QEvent* event)
+{
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::WindowStateChange && fullscreenAction_) {
+        fullscreenAction_->setText(isFullScreen() ? QStringLiteral("Exit fullscreen")
+                                                  : QStringLiteral("Fullscreen"));
+    }
 }
 
 void MainWindow::closeEvent(QCloseEvent* event)

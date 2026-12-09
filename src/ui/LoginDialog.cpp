@@ -26,6 +26,12 @@ LoginDialog::LoginDialog(ApiClient* client, QWidget* parent)
     resize(480, 340);
 
     auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(22, 20, 22, 18);
+    layout->setSpacing(12);
+
+    auto* heading = new QLabel(QStringLiteral("<h2>Connect to CVAT</h2>"), this);
+    layout->addWidget(heading);
+
     auto* form = new QFormLayout;
     layout->addLayout(form);
 
@@ -61,7 +67,7 @@ LoginDialog::LoginDialog(ApiClient* client, QWidget* parent)
     hint->setWordWrap(true);
     tokenForm->addRow(hint);
     tabs_->addTab(tokenTab, QStringLiteral("Access token"));
-    layout->addWidget(tabs_);
+    layout->addWidget(tabs_, 1);
 
     rememberBox_ = new QCheckBox(
         QStringLiteral("Remember the token in the system keyring"), this);
@@ -75,6 +81,13 @@ LoginDialog::LoginDialog(ApiClient* client, QWidget* parent)
 
     auto* buttons = new QDialogButtonBox(this);
     loginButton_ = buttons->addButton(QStringLiteral("Connect"), QDialogButtonBox::AcceptRole);
+    loginButton_->setDefault(true);
+    loginButton_->setStyleSheet(QStringLiteral(
+        "QPushButton:enabled { background: palette(highlight); color: palette(highlighted-text);"
+        " border: 2px solid transparent; border-radius: 6px; padding: 5px 16px; font-weight: 600; }"
+        "QPushButton:enabled:hover { border-color: palette(midlight); }"
+        "QPushButton:enabled:focus { border-color: palette(window-text); }"
+        "QPushButton:enabled:pressed { border-color: palette(highlighted-text); }"));
     cancelButton_ = buttons->addButton(QDialogButtonBox::Cancel);
     layout->addWidget(buttons);
 

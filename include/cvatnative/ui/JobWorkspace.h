@@ -50,6 +50,7 @@ public:
     ~JobWorkspace() override;
 
     void applySettings();
+    void addFullscreenControl(QAction* action);
 
     // Asks the user about unsaved work before emitting backRequested().
     void requestBack();
@@ -65,6 +66,9 @@ private:
     void setupUi();
     void connectModel();
     void load();
+    void refreshJob();
+    void showActionShortcuts();
+    void applyActionShortcuts();
     void loadLabels();
     void loadMeta();
     void loadAnnotations();
@@ -142,6 +146,7 @@ private:
     QAction* relabelSelectionAction_ = nullptr;
     QActionGroup* toolGroup_ = nullptr;
     QAction* newLabelAction_ = nullptr;
+    QAction* copyLabelAction_ = nullptr;
     QAction* pasteLabelAction_ = nullptr;
     QAction* boxSelectAction_ = nullptr;
     QCheckBox* multiLabelBox_ = nullptr;
@@ -162,6 +167,8 @@ private:
     CopiedTemplate copiedTemplate_;
     QVector<CopiedTemplate> copiedTemplates_;
     int copiedLabelId_ = 0;
+    bool loadingAnnotations_ = false;
+    quint64 labelGeneration_ = 0;
     bool annotationsLoaded_ = false;
     bool saving_ = false;
     bool snapshotBusy_ = false;

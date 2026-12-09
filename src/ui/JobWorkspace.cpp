@@ -31,6 +31,7 @@
 #include <QImage>
 #include <QInputDialog>
 #include <QKeyEvent>
+#include <QKeySequenceEdit>
 #include <QPixmap>
 #include <QJsonDocument>
 #include <QLabel>
@@ -43,6 +44,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSet>
+#include <QShortcut>
 #include <QSize>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -58,6 +60,7 @@
 #include <QTextEdit>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -451,6 +454,7 @@ JobWorkspace::JobWorkspace(const Job& job, AnnotationsApi* annotations, JobsApi*
 
     setupUi();
     connectModel();
+    applyActionShortcuts();
     load();
 
     autosaveTimer_ = new QTimer(this);
@@ -478,6 +482,14 @@ JobWorkspace::~JobWorkspace()
     }
 }
 
+void JobWorkspace::addFullscreenControl(QAction* action)
+{
+    auto* button = new QToolButton(toolbar_);
+    button->setDefaultAction(action);
+    button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    toolbar_->addWidget(button);
+}
+
 void JobWorkspace::setupUi()
 {
     toast_ = new ToastWidget(this);
@@ -493,16 +505,16 @@ void JobWorkspace::setupUi()
     toolbar_->setIconSize(QSize(20, 20));
     toolbar_->setToolButtonStyle(Qt::ToolButtonIconOnly);
     toolbar_->setStyleSheet(QStringLiteral(
-        "QToolBar { spacing: 4px; padding: 4px 6px; border-bottom: 1px solid palette(mid); }"
-        "QToolButton { padding: 4px; border-radius: 5px; }"
-        "QToolButton:hover { background-color: palette(button); }"
+        "QToolBar { spacing: 4px; padding: 5px 8px; border-bottom: 1px solid palette(mid); }"
+        "QToolButton { border: 1px solid transparent; padding: 3px; border-radius: 6px; }"
+        "QToolButton:enabled:hover { background: palette(alternate-base); border-color: palette(mid); }"
+        "QToolButton:enabled:pressed { background: palette(midlight); }"
         "QToolButton:checked { background-color: palette(highlight); "
         "color: palette(highlighted-text); }"
-        "QToolButton:checked:hover { background-color: palette(highlight); }"));
+        "QToolButton:checked:hover { background-color: palette(highlight); border-color: palette(highlight); }"));
     layout->addWidget(toolbar_);
 
-    // Only the two most common actions keep their labels; everything else is
-    // icon-only, with the name and shortcut carried by its tooltip.
+    // Keep the main workspace actions visible as text buttons.
     auto addPrimaryButton = [this](QAction* action) {
         auto* button = new QToolButton(toolbar_);
         button->setDefaultAction(action);
@@ -525,11 +537,14 @@ void JobWorkspace::setupUi()
 
     toolbar_->addSeparator();
 
+    auto* refresh = makeAction(Icon::Update, QStringLiteral("Refresh"), this);
+    refresh->setToolTip(QStringLiteral("Reload this job and its labels from the server"));
+    addPrimaryButton(refresh);
+    connect(refresh, &QAction::triggered, this, &JobWorkspace::refreshJob);
+
     // Centre: annotation actions.
     saveAction_ = makeAction(Icon::Save, QStringLiteral("Save"), this);
-    saveAction_->setShortcuts({QKeySequence(QStringLiteral("S")), QKeySequence::Save});
     saveAction_->setShortcutContext(Qt::WindowShortcut);
-    saveAction_->setToolTip(QStringLiteral("Save to server (S or Ctrl+S)"));
     this->addAction(saveAction_);
     addPrimaryButton(saveAction_);
     connect(saveAction_, &QAction::triggered, this, [this, shouldIgnoreSingleKey]() {
@@ -650,7 +665,11 @@ void JobWorkspace::setupUi()
     auto addLabelHotkey = [this, shouldIgnoreSingleKey](const QString& sequence,
                                                        int digit, bool tag) {
         auto* action = new QAction(this);
-        action->setShortcut(QKeySequence(sequence));
+        QList<QKeySequence> shortcuts{QKeySequence(sequence)};
+        if (tag) {
+            shortcuts.append(QKeySequence(QStringLiteral("Ctrl+Shift+%1").arg(digit)));
+        }
+        action->setShortcuts(shortcuts);
         action->setShortcutContext(Qt::WindowShortcut);
         action->setToolTip(tag
             ? QStringLiteral("%1 — add a tag of the bound class").arg(sequence)
@@ -669,10 +688,9 @@ void JobWorkspace::setupUi()
     addLabelHotkey(QStringLiteral("Alt+0"), 0, true);
 
     auto* copyLabelAction = makeAction(Icon::Copy, QStringLiteral("Copy label"), this);
-    copyLabelAction->setShortcut(QKeySequence(QStringLiteral("C")));
+    copyLabelAction_ = copyLabelAction;
     copyLabelAction->setShortcutContext(Qt::WindowShortcut);
-    copyLabelAction->setToolTip(QStringLiteral("Copy label (C) - class and dimensions, or all selected labels in Multi-label mode"));
-    copyLabelAction->setStatusTip(QStringLiteral("Copy the selected object's class and dimensions (C), or every selected label when Multi-label is on"));
+    copyLabelAction->setStatusTip(QStringLiteral("Copy the selected object's class and dimensions, or every selected label when Multi-label is on"));
     this->addAction(copyLabelAction);
     toolbar_->addAction(copyLabelAction);
     connect(copyLabelAction, &QAction::triggered, this, [this, shouldIgnoreSingleKey]() {
@@ -682,10 +700,8 @@ void JobWorkspace::setupUi()
 
     auto* pasteLabelAction = makeAction(Icon::Paste, QStringLiteral("Place label"), this);
     pasteLabelAction_ = pasteLabelAction;
-    pasteLabelAction->setShortcut(QKeySequence(QStringLiteral("V")));
     pasteLabelAction->setShortcutContext(Qt::WindowShortcut);
-    pasteLabelAction->setToolTip(QStringLiteral("Place copied label (V) - pastes the whole copied group in Multi-label mode"));
-    pasteLabelAction->setStatusTip(QStringLiteral("Place the copied class and dimensions onto the image (V)"));
+    pasteLabelAction->setStatusTip(QStringLiteral("Place the copied class and dimensions onto the image"));
     this->addAction(pasteLabelAction);
     toolbar_->addAction(pasteLabelAction);
     connect(pasteLabelAction, &QAction::triggered, this, [this, shouldIgnoreSingleKey]() {
@@ -868,7 +884,13 @@ void JobWorkspace::setupUi()
     auto* side = new QWidget(splitter_);
     sidePanel_ = side;
     auto* sideLayout = new QVBoxLayout(side);
-    sideLayout->setContentsMargins(4, 4, 4, 4);
+    sideLayout->setContentsMargins(10, 10, 10, 10);
+    sideLayout->setSpacing(10);
+    side->setStyleSheet(QStringLiteral(
+        "QGroupBox { border: 1px solid palette(mid); border-radius: 6px; margin-top: 0.65em;"
+        " padding-top: 0.35em; font-weight: 600; }"
+        "QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left;"
+        " left: 8px; padding: 0 4px; }"));
     labelPanel_ = new LabelPanel(side);
     sideLayout->addWidget(labelPanel_, 1);
 
@@ -876,7 +898,7 @@ void JobWorkspace::setupUi()
     // visible without opening a menu; the same values are also in Settings.
     auto* autoGroup = new QGroupBox(QStringLiteral("Auto actions"), side);
     autoGroup->setToolTip(QStringLiteral(
-        "After each new shape, optionally send N to draw again or V to place again"));
+        "After each new shape, optionally send N to draw again or repeat label placement"));
     auto* autoForm = new QFormLayout(autoGroup);
     autoForm->setContentsMargins(8, 6, 8, 6);
 
@@ -891,7 +913,7 @@ void JobWorkspace::setupUi()
     autoDrawBox_ = new QCheckBox(QStringLiteral("Auto draw (N)"), autoGroup);
     autoDrawDelaySpin_ = makeDelaySpin();
     autoForm->addRow(autoDrawBox_, autoDrawDelaySpin_);
-    autoPasteBox_ = new QCheckBox(QStringLiteral("Auto paste (V)"), autoGroup);
+    autoPasteBox_ = new QCheckBox(QStringLiteral("Auto paste"), autoGroup);
     autoPasteDelaySpin_ = makeDelaySpin();
     autoForm->addRow(autoPasteBox_, autoPasteDelaySpin_);
 
@@ -956,7 +978,7 @@ void JobWorkspace::setupUi()
     });
 
     auto* footer = new QHBoxLayout;
-    footer->setContentsMargins(8, 2, 8, 4);
+    footer->setContentsMargins(10, 5, 10, 6);
     statusLabel_ = new QLabel(this);
     statusLabel_->setStyleSheet(QStringLiteral("color: #888;"));
     dirtyLabel_ = new QLabel(this);
@@ -1010,8 +1032,8 @@ void JobWorkspace::setupUi()
             refreshIcon(boxSelectAction_);
         }
         setStatus(on
-            ? QStringLiteral("Multi-label on — drag a rectangle to select labels, then C/V to copy and paste or Shift+L to change their class")
-            : QStringLiteral("Multi-label off — C/V copies one label"));
+            ? QStringLiteral("Multi-label on — drag a rectangle to select labels, then use Copy label and Place label or Shift+L to change their class")
+            : QStringLiteral("Multi-label off — Copy label copies one label"));
     });
     footer->addWidget(multiLabelBox_);
     footer->addSpacing(12);
@@ -1020,9 +1042,13 @@ void JobWorkspace::setupUi()
                                      QStringLiteral("Bind keys…"), this);
     bindKeys->setFocusPolicy(Qt::NoFocus);
     bindKeys->setToolTip(QStringLiteral(
-        "Choose which label Ctrl+number relabels or sets active, and which label Alt+number tags"));
+        "Bind labels for Ctrl+number and tags for Alt+number or Ctrl+Shift+number"));
     connect(bindKeys, &QPushButton::clicked, this, &JobWorkspace::showHotkeyDialog);
     footer->addWidget(bindKeys);
+    auto* shortcuts = new QPushButton(QStringLiteral("Action shortcuts…"), this);
+    shortcuts->setFocusPolicy(Qt::NoFocus);
+    connect(shortcuts, &QPushButton::clicked, this, &JobWorkspace::showActionShortcuts);
+    footer->addWidget(shortcuts);
     footer->addSpacing(12);
     footer->addWidget(statusLabel_, 1);
     footer->addWidget(dirtyLabel_);
@@ -1182,13 +1208,30 @@ void JobWorkspace::load()
     setFrame(firstFrame());
 }
 
+void JobWorkspace::refreshJob()
+{
+    loadLabels();
+    loadMeta();
+    const int frame = model_->currentFrame();
+    const FrameCache::Key key{job_.id, frame, QStringLiteral("compressed")};
+    media_->cache()->remove(key);
+    media_->cache()->removeDisk(key);
+    setFrame(frame);
+    if (!isDirty() && !saving_ && !loadingAnnotations_) {
+        loadAnnotations();
+    } else if (isDirty() || saving_) {
+        showToast(QStringLiteral("Refreshing labels and frame. Local edits are kept."));
+    }
+}
+
 void JobWorkspace::loadLabels()
 {
     const int projectId = job_.projectId;
     const int taskId = job_.taskId;
     const QPointer<JobWorkspace> self(this);
-    auto apply = [this, self](const QVector<Label>& labels) {
-        if (!self) {
+    const quint64 generation = ++labelGeneration_;
+    auto apply = [this, self, generation](const QVector<Label>& labels) {
+        if (!self || generation != labelGeneration_) {
             return;
         }
         labels_ = flattenLabelHierarchy(labels);
@@ -1196,25 +1239,41 @@ void JobWorkspace::loadLabels()
         labelPanel_->setLabels(labels_);
         labelPanel_->setHiddenLabels(model_->hiddenLabels());
         if (!labels_.isEmpty()) {
-            labelPanel_->setActiveLabel(labels_.first().id);
-            canvas_->setActiveLabel(labels_.first().id);
+            int active = labelPanel_->activeLabel();
+            if (std::none_of(labels_.cbegin(), labels_.cend(),
+                             [active](const Label& label) { return label.id == active; })) {
+                active = labels_.first().id;
+            }
+            labelPanel_->setActiveLabel(active);
+            canvas_->setActiveLabel(active);
         } else {
+            labelPanel_->setActiveLabel(0);
+            canvas_->setActiveLabel(0);
             setStatus(QStringLiteral("This job has no labels"), true);
         }
     };
 
-    labelsApi_->list(projectId, projectId > 0 ? 0 : taskId, {}, [this, self, apply, projectId](
+    labelsApi_->list(projectId, projectId > 0 ? 0 : taskId, {}, [this, self, apply, projectId, generation](
                                                               Result<QVector<Label>> result) {
-        if (!self) {
+        if (!self || generation != labelGeneration_) {
             return;
         }
         if (!result) {
+            showToast(QStringLiteral("Could not load labels: ") + result.error().toString(), true);
             setStatus(QStringLiteral("Could not load labels: ") + result.error().toString(), true);
             return;
         }
         if (result->isEmpty() && projectId > 0) {
-            labelsApi_->list(0, job_.taskId, {}, [apply](Result<QVector<Label>> fallback) {
-                apply(fallback ? *fallback : QVector<Label>{});
+            labelsApi_->list(0, job_.taskId, {}, [this, self, apply, generation](Result<QVector<Label>> fallback) {
+                if (!self || generation != labelGeneration_) {
+                    return;
+                }
+                if (fallback) {
+                    apply(*fallback);
+                } else {
+                    showToast(QStringLiteral("Could not load labels: ") +
+                              fallback.error().toString(), true);
+                }
             });
             return;
         }
@@ -1249,8 +1308,14 @@ void JobWorkspace::loadMeta()
 void JobWorkspace::loadAnnotations()
 {
     const QPointer<JobWorkspace> self(this);
-    annotations_->get(job_.id, [this, self](Result<LabeledData> result) {
+    const quint64 revision = model_->revision();
+    loadingAnnotations_ = true;
+    annotations_->get(job_.id, [this, self, revision](Result<LabeledData> result) {
         if (!self) {
+            return;
+        }
+        loadingAnnotations_ = false;
+        if (annotationsLoaded_ && (model_->revision() != revision || isDirty() || saving_)) {
             return;
         }
         if (!result) {
@@ -1337,12 +1402,13 @@ void JobWorkspace::setFrame(int frame)
 
 void JobWorkspace::requestFrame(int frame)
 {
+    const QPointer<JobWorkspace> self(this);
     const quint64 generation = ++frameGeneration_;
     setStatus(QStringLiteral("Loading frame %1…").arg(frame));
     frameRequest_ = media_->requestFrame(
         job_.id, frame, QStringLiteral("compressed"),
-        [this, frame, generation](Result<QImage> result) {
-            if (generation != frameGeneration_) {
+        [this, self, frame, generation](Result<QImage> result) {
+            if (!self || generation != frameGeneration_) {
                 return;
             }
             frameRequest_ = nullptr;
@@ -1506,12 +1572,109 @@ void JobWorkspace::dispatchAutoKey(Qt::Key key)
     if (!action || !action->isEnabled() || isTextEditingFocused(this)) {
         return;
     }
-    // Send real key events rather than calling the slots directly: the N/V
-    // QActions (and their focus guard) stay the single source of truth.
-    QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
-    QCoreApplication::sendEvent(this, &press);
-    QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
-    QCoreApplication::sendEvent(this, &release);
+    action->trigger();
+}
+
+void JobWorkspace::applyActionShortcuts()
+{
+    const QList<QAction*> actions{copyLabelAction_, pasteLabelAction_, saveAction_};
+    const QStringList ids{QStringLiteral("copyLabel"), QStringLiteral("placeLabel"),
+                          QStringLiteral("save")};
+    const QList<QStringList> defaults{{QStringLiteral("C")}, {QStringLiteral("V")},
+                                      {QStringLiteral("S"), QKeySequence(QKeySequence::Save)
+                                                               .toString(QKeySequence::PortableText)}};
+    for (int i = 0; i < actions.size(); ++i) {
+        QList<QKeySequence> keys;
+        QStringList names;
+        for (const QString& value : Settings::instance().actionShortcuts(ids[i], defaults[i])) {
+            const auto key = QKeySequence::fromString(value, QKeySequence::PortableText);
+            if (!key.isEmpty()) {
+                keys.append(key);
+                names.append(key.toString(QKeySequence::NativeText));
+            }
+        }
+        actions[i]->setShortcuts(keys);
+        actions[i]->setToolTip(QStringLiteral("%1 (%2)").arg(actions[i]->text(),
+                                                             names.join(QStringLiteral(" / "))));
+    }
+}
+
+void JobWorkspace::showActionShortcuts()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Action shortcuts"));
+    auto* layout = new QFormLayout(&dialog);
+    auto* hint = new QLabel(QStringLiteral("Set one shortcut per action. The second is optional."), &dialog);
+    hint->setWordWrap(true);
+    layout->addRow(hint);
+
+    const QList<QAction*> actions{copyLabelAction_, pasteLabelAction_, saveAction_};
+    const QStringList ids{QStringLiteral("copyLabel"), QStringLiteral("placeLabel"),
+                          QStringLiteral("save")};
+    QList<QList<QKeySequenceEdit*>> rows;
+    for (auto* action : actions) {
+        auto* row = new QHBoxLayout;
+        QList<QKeySequenceEdit*> editors;
+        for (int slot = 0; slot < 2; ++slot) {
+            auto* editor = new QKeySequenceEdit(action->shortcuts().value(slot), &dialog);
+            editor->setMaximumSequenceLength(1);
+            editor->setClearButtonEnabled(true);
+            editor->setAccessibleName(QStringLiteral("%1 shortcut %2").arg(action->text()).arg(slot + 1));
+            row->addWidget(editor);
+            editors.append(editor);
+        }
+        rows.append(editors);
+        layout->addRow(action->text(), row);
+    }
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    layout->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
+        QSet<QKeySequence> used;
+        for (auto* action : window()->findChildren<QAction*>()) {
+            if (!actions.contains(action)) {
+                for (const auto& key : action->shortcuts()) {
+                    used.insert(key);
+                }
+            }
+        }
+
+        QList<QStringList> bindings;
+        for (int i = 0; i < rows.size(); ++i) {
+            QStringList row;
+            for (auto* editor : rows[i]) {
+                const auto key = editor->keySequence();
+                if (key.isEmpty()) {
+                    continue;
+                }
+                if (used.contains(key)) {
+                    QMessageBox::warning(&dialog, QStringLiteral("Shortcut already in use"),
+                                         QStringLiteral("Choose a different shortcut for %1.")
+                                             .arg(key.toString(QKeySequence::NativeText)));
+                    return;
+                }
+                used.insert(key);
+                row.append(key.toString(QKeySequence::PortableText));
+            }
+            if (row.isEmpty()) {
+                QMessageBox::warning(&dialog, QStringLiteral("Shortcut required"),
+                                     QStringLiteral("Set at least one shortcut for %1.")
+                                         .arg(actions[i]->text()));
+                return;
+            }
+            bindings.append(row);
+        }
+
+        auto& settings = Settings::instance();
+        for (int i = 0; i < ids.size(); ++i) {
+            settings.setActionShortcuts(ids[i], bindings[i]);
+        }
+        settings.sync();
+        applyActionShortcuts();
+        dialog.accept();
+    });
+    dialog.exec();
 }
 
 void JobWorkspace::showHotkeyDialog()
@@ -1533,7 +1696,7 @@ void JobWorkspace::showHotkeyDialog()
         QStringLiteral("<span style=\"color:#4c9aff;font-weight:600;\">Ctrl</span> changes the "
                        "class of the selection (or the active class) &nbsp;·&nbsp; "
                        "<span style=\"color:#b46cf0;font-weight:600;\">Alt</span> adds a tag. "
-                       "Each modifier has its own ten bindings, shared across jobs."), &dialog);
+                       "Ctrl+Shift+number also adds the Alt-bound tag."), &dialog);
     legend->setWordWrap(true);
     root->addWidget(legend);
 
@@ -1550,8 +1713,10 @@ void JobWorkspace::showHotkeyDialog()
         const int index = digit == 0 ? 9 : digit - 1;
         return index < labels_.size() ? labels_[index].id : -1;
     };
-    auto fillCombo = [this, &colorIcon](QComboBox* combo, int bound) {
-        combo->addItem(QStringLiteral("Unassigned"), -1);
+    auto fillCombo = [this, &colorIcon](QComboBox* combo, int bound, int fallback) {
+        const auto* label = model_->label(fallback);
+        combo->addItem(label ? QStringLiteral("Use label order (%1)").arg(label->name)
+                             : QStringLiteral("Use label order"), -1);
         for (const Label& label : labels_) {
             combo->addItem(colorIcon(label.color), label.name, label.id);
         }
@@ -1578,7 +1743,7 @@ void JobWorkspace::showHotkeyDialog()
             auto* combo = new QComboBox(group);
             const int saved = isAlt ? Settings::instance().altHotkeyLabel(digit)
                                     : Settings::instance().ctrlHotkeyLabel(digit);
-            fillCombo(combo, saved < 0 ? defaultId(digit) : saved);
+            fillCombo(combo, saved, defaultId(digit));
             form->addRow(QString::number(digit), combo);
             combos.push_back(combo);
         }
@@ -1607,10 +1772,8 @@ void JobWorkspace::showHotkeyDialog()
 
     connect(reset, &QPushButton::clicked, &dialog, [&]() {
         for (int i = 0; i < digits.size(); ++i) {
-            const int id = defaultId(digits[i]);
-            for (QComboBox* combo : {ctrlCombos[i], altCombos[i]}) {
-                combo->setCurrentIndex(std::max(0, combo->findData(id)));
-            }
+            ctrlCombos[i]->setCurrentIndex(0);
+            altCombos[i]->setCurrentIndex(0);
         }
     });
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
@@ -1635,8 +1798,9 @@ void JobWorkspace::applyLabelShortcut(int digit, bool addTag)
 
     int labelId = addTag ? Settings::instance().altHotkeyLabel(digit)
                          : Settings::instance().ctrlHotkeyLabel(digit);
-    if (labelId < 0) {
-        // Before any explicit binding, keep the original 1-9 / 0 ordering.
+    if (labelId < 0 || std::none_of(labels_.cbegin(), labels_.cend(),
+                                    [labelId](const Label& label) { return label.id == labelId; })) {
+        // Bindings from another job fall back to this job's label order.
         const int index = digit == 0 ? 9 : digit - 1;
         if (index >= 0 && index < labels_.size()) {
             labelId = labels_[index].id;
@@ -1651,10 +1815,14 @@ void JobWorkspace::applyLabelShortcut(int digit, bool addTag)
     }
     const Label& label = *found;
     if (addTag) {
+        if (!annotationsLoaded_) {
+            setStatus(QStringLiteral("Wait for annotations to load before adding a tag"), true);
+            return;
+        }
         Tag tag;
         tag.labelId = label.id;
         model_->addTag(tag);
-        const QString msg = QStringLiteral("Added tag '%1' on frame %2; press S to save")
+        const QString msg = QStringLiteral("Added tag '%1' on frame %2; save to sync")
                                 .arg(label.name).arg(model_->currentFrame());
         setStatus(msg);
         showToast(QStringLiteral("✓ ") + msg, false, 2500);
@@ -1721,7 +1889,7 @@ void JobWorkspace::copyLabel()
         }
         copiedTemplate_ = copiedTemplates_.first();
         copiedLabelId_ = copiedTemplate_.labelId;
-        const QString msg = QStringLiteral("Copied %1 labels — press V to place them together")
+        const QString msg = QStringLiteral("Copied %1 labels — use Place label to place them together")
                                 .arg(copiedTemplates_.size());
         setStatus(msg);
         showToast(msg);
@@ -1752,7 +1920,7 @@ void JobWorkspace::copyLabel()
     copiedLabelId_ = shape.labelId;
     copiedTemplates_ = {copiedTemplate_};
 
-    const QString msg = QStringLiteral("Copied %1 [%2 × %3 px] — press V to place")
+    const QString msg = QStringLiteral("Copied %1 [%2 × %3 px] — use Place label")
         .arg(copiedTemplate_.labelName)
         .arg(static_cast<int>(std::round(copiedTemplate_.width)))
         .arg(static_cast<int>(std::round(copiedTemplate_.height)));
@@ -1762,7 +1930,7 @@ void JobWorkspace::copyLabel()
 void JobWorkspace::pasteLabel()
 {
     if (!model_ || (!copiedTemplate_.valid && copiedTemplates_.isEmpty())) {
-        setStatus(QStringLiteral("No copied label. Select a label and press C first"), true);
+        setStatus(QStringLiteral("No copied label. Select an object and use Copy label first"), true);
         showToast(QStringLiteral("✕ No copied label. Press C on a label first"), true);
         return;
     }
@@ -2100,21 +2268,67 @@ void JobWorkspace::showLabelContextMenu(const QString& key, const QPoint& global
     QFont hFont = headerAction->font();
     hFont.setBold(true);
     headerAction->setFont(hFont);
+
+    // A search row inside the popup keeps long class lists usable. Typing
+    // filters the class actions in place; Enter picks the first match.
+    auto* searchAction = new QWidgetAction(&menu);
+    auto* searchEdit = new QLineEdit(&menu);
+    searchEdit->setPlaceholderText(QStringLiteral("Search classes…"));
+    searchEdit->setClearButtonEnabled(true);
+    searchEdit->setMinimumWidth(260);
+    searchAction->setDefaultWidget(searchEdit);
+    menu.addAction(searchAction);
     menu.addSeparator();
 
+    QVector<QAction*> labelActions;
     for (const auto& label : labels_) {
         QPixmap pixmap(14, 14);
         pixmap.fill(QColor(label.color.isEmpty() ? QStringLiteral("#888888") : label.color));
         auto* action = menu.addAction(QIcon(pixmap), label.name);
+        action->setData(label.name);
         action->setCheckable(true);
         if (label.id == currentLabelId) {
             action->setChecked(true);
         }
+        labelActions.push_back(action);
         connect(action, &QAction::triggered, this, [this, label]() {
             changeSelectionLabel(label.id);
         });
     }
 
+    auto* noMatch = menu.addAction(QStringLiteral("No matching classes"));
+    noMatch->setEnabled(false);
+    noMatch->setVisible(false);
+
+    connect(searchEdit, &QLineEdit::textChanged, &menu,
+            [labelActions, noMatch](const QString& text) {
+        const QString query = text.trimmed();
+        bool anyVisible = false;
+        for (auto* action : labelActions) {
+            const bool match = query.isEmpty() ||
+                               action->data().toString().contains(query, Qt::CaseInsensitive);
+            action->setVisible(match);
+            anyVisible = anyVisible || match;
+        }
+        noMatch->setVisible(!anyVisible);
+    });
+    connect(searchEdit, &QLineEdit::returnPressed, &menu, [&menu, labelActions]() {
+        for (auto* action : labelActions) {
+            if (action->isVisible()) {
+                action->trigger();
+                menu.close();
+                return;
+            }
+        }
+    });
+    auto* cancelShortcut = new QShortcut(QKeySequence::Cancel, &menu);
+    cancelShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(cancelShortcut, &QShortcut::activated, &menu, &QMenu::close);
+
+    QTimer::singleShot(0, searchEdit, [searchEdit]() {
+        searchEdit->setFocus(Qt::PopupFocusReason);
+        searchEdit->selectAll();
+    });
     menu.exec(globalPos);
 }
 
@@ -2245,7 +2459,7 @@ void JobWorkspace::showGrowDialog()
             QCoreApplication::processEvents();
 
             const QString actionWord = direction > 0 ? QStringLiteral("Grown") : QStringLiteral("Shrunk");
-            const QString msg = QStringLiteral("%1 %2 rectangle(s) by %3 px on frame %4; press S to save")
+            const QString msg = QStringLiteral("%1 %2 rectangle(s) by %3 px on frame %4; save to sync")
                                     .arg(actionWord).arg(changed).arg(step, 0, 'f', 1).arg(model_->currentFrame());
             setStatus(msg);
             showToast(QStringLiteral("✓ ") + msg, false, 2500);
@@ -2357,7 +2571,7 @@ void JobWorkspace::showMoveDialog()
         canvas_->viewport()->update();
         QCoreApplication::processEvents();
 
-        const QString msg = QStringLiteral("Moved %1 annotation(s) on frame %2; press S to save")
+        const QString msg = QStringLiteral("Moved %1 annotation(s) on frame %2; save to sync")
                                 .arg(changed).arg(frame);
         setStatus(msg);
         showToast(QStringLiteral("✓ ") + msg, false, 3000);
@@ -2489,9 +2703,9 @@ void JobWorkspace::showRelabelDialog(bool selectedOnly)
             return;
         }
         const QString msg = only
-            ? QStringLiteral("Changed class of %1 selected annotation(s) to '%2'; press S to save")
+            ? QStringLiteral("Changed class of %1 selected annotation(s) to '%2'; save to sync")
                   .arg(changed).arg(targetName)
-            : QStringLiteral("Relabeled %1 annotation(s) on frame %2; press S to save")
+            : QStringLiteral("Relabeled %1 annotation(s) on frame %2; save to sync")
                   .arg(changed).arg(frame);
         setStatus(msg);
         showToast(QStringLiteral("✓ ") + msg, false, 3000);
@@ -2590,7 +2804,7 @@ void JobWorkspace::showDeleteDialog()
         canvas_->viewport()->update();
         QCoreApplication::processEvents();
 
-        const QString msg = QStringLiteral("Deleted %1 annotation(s) on frame %2; press S to save")
+        const QString msg = QStringLiteral("Deleted %1 annotation(s) on frame %2; save to sync")
                                 .arg(count).arg(frame);
         setStatus(msg);
         showToast(msg, false, 3000);
@@ -2647,7 +2861,7 @@ void JobWorkspace::updateTitle()
         title, Qt::ElideRight, std::max(40, titleLabel_->maximumWidth() - 24)));
     const bool dirty = model_ && model_->isDirty();
     if (dirty) {
-        dirtyLabel_->setText(QStringLiteral("● Saved locally · press S to save to server"));
+        dirtyLabel_->setText(QStringLiteral("● Saved locally · use Save to sync to server"));
         dirtyLabel_->setStyleSheet(QStringLiteral(
             "color: #eab308; font-weight: 600; padding: 2px 8px; "
             "border-radius: 4px; background: rgba(234, 179, 8, 0.15);"));
@@ -3005,8 +3219,8 @@ int JobWorkspace::changeSelectionLabel(int labelId)
     const Label* label = model_->label(labelId);
     const QString name = label ? label->name : QStringLiteral("id %1").arg(labelId);
     const QString msg = changed == 1
-        ? QStringLiteral("Changed class to '%1'; press S to save").arg(name)
-        : QStringLiteral("Changed class of %1 selected annotations to '%2'; press S to save")
+        ? QStringLiteral("Changed class to '%1'; save to sync").arg(name)
+        : QStringLiteral("Changed class of %1 selected annotations to '%2'; save to sync")
               .arg(changed).arg(name);
     setStatus(msg);
     showToast(QStringLiteral("✓ ") + msg, false, 2500);
@@ -3032,6 +3246,7 @@ void JobWorkspace::changeOccluded(bool occluded)
 void JobWorkspace::applySettings()
 {
     const auto& settings = Settings::instance();
+    applyActionShortcuts();
     if (canvas_) {
         canvas_->setGuideColor(QColor(settings.guideColor()));
     }

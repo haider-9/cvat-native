@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QString>
+#include <QStringList>
 
 namespace cvat {
 
@@ -88,6 +88,9 @@ public:
     void setCtrlHotkeyLabel(int digit, int labelId);
     int altHotkeyLabel(int digit) const;
     void setAltHotkeyLabel(int digit, int labelId);
+
+    QStringList actionShortcuts(const QString& action, const QStringList& defaults) const;
+    void setActionShortcuts(const QString& action, const QStringList& shortcuts);
 
     void sync();
 

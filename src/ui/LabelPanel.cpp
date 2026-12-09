@@ -33,7 +33,8 @@ QIcon colorIcon(const QString& color)
 LabelPanel::LabelPanel(QWidget* parent) : QWidget(parent)
 {
     auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(8, 8, 8, 8);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(10);
 
     auto* labelGroup = new QGroupBox(QStringLiteral("Labels"), this);
     auto* labelLayout = new QVBoxLayout(labelGroup);

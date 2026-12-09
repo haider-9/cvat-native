@@ -284,6 +284,16 @@ void Settings::setAltHotkeyLabel(int digit, int labelId)
     saveBinding(d->settings, QStringLiteral("hotkeys/alt%1"), digit, labelId);
 }
 
+QStringList Settings::actionShortcuts(const QString& action, const QStringList& defaults) const
+{
+    return d->settings.value(QStringLiteral("shortcuts/") + action, defaults).toStringList();
+}
+
+void Settings::setActionShortcuts(const QString& action, const QStringList& shortcuts)
+{
+    d->settings.setValue(QStringLiteral("shortcuts/") + action, shortcuts);
+}
+
 QString Settings::cacheDirectory() const
 {
     const QString root = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);

@@ -88,7 +88,7 @@ SettingsDialog::SettingsDialog(ApiClient* client, QWidget* parent)
         spin->setSingleStep(50);
         spin->setSuffix(QStringLiteral(" ms"));
         spin->setToolTip(QStringLiteral(
-            "Wait this long after a shape is created before sending the shortcut"));
+            "Wait this long after a shape is created before repeating the action"));
         return spin;
     };
 
@@ -102,7 +102,7 @@ SettingsDialog::SettingsDialog(ApiClient* client, QWidget* parent)
     connect(autoDrawBox_, &QCheckBox::toggled, autoDrawDelaySpin_, &QSpinBox::setEnabled);
 
     autoPasteBox_ = new QCheckBox(
-        QStringLiteral("Auto paste: send V after a shape is created"), this);
+        QStringLiteral("Place the copied label again after a shape is created"), this);
     autoPasteBox_->setToolTip(QStringLiteral(
         "Repeats label placement automatically so you can paste several copies in a row"));
     form->addRow(QStringLiteral("Auto paste"), autoPasteBox_);
