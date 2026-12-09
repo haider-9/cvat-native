@@ -3478,13 +3478,7 @@ void JobWorkspace::rotateSelection(double degrees)
             continue;
         }
         Shape shape = visible.shape;
-        double rotation = std::fmod(shape.rotation + degrees, 360.0);
-        if (rotation <= -180.0) {
-            rotation += 360.0;
-        } else if (rotation > 180.0) {
-            rotation -= 360.0;
-        }
-        shape.rotation = rotation;
+        shape.rotation = normalizeRotation(shape.rotation + degrees);
         updates.append({visible.key, shape});
     }
     if (updates.isEmpty()) {

@@ -10,6 +10,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <utility>
+
 using namespace cvat;
 
 namespace {
@@ -96,6 +99,55 @@ TEST(Annotation, SerializationRoundTrip)
     EXPECT_TRUE(copy.tracks[0] == original.tracks[0]);
     EXPECT_TRUE(copy.tags[0] == original.tags[0]);
     EXPECT_EQ(copy.toJson(), original.toJson());
+}
+
+TEST(Annotation, RotatedRectanglesSerializeWithUnrotatedCorners)
+{
+    LabeledData data = LabeledData::fromJson(sampleData());
+    Shape& rectangle = data.shapes[0];
+    TrackedShape& keyframe = data.tracks[0].shapes[0];
+    rectangle.rotation = -15.5;
+    keyframe.rotation = -30.0;
+
+    const QJsonObject payload = data.toJson();
+    const QJsonObject shapeJson = payload.value(QStringLiteral("shapes")).toArray()[0].toObject();
+    const QJsonObject trackJson = payload.value(QStringLiteral("tracks")).toArray()[0].toObject();
+    const QJsonObject keyframeJson = trackJson.value(QStringLiteral("shapes")).toArray()[0].toObject();
+    EXPECT_DOUBLE_EQ(shapeJson.value(QStringLiteral("rotation")).toDouble(), 344.5);
+    EXPECT_DOUBLE_EQ(keyframeJson.value(QStringLiteral("rotation")).toDouble(), 330.0);
+
+    const LabeledData saved = LabeledData::fromJson(payload);
+    EXPECT_EQ(saved.shapes[0].points, rectangle.points);
+    EXPECT_EQ(saved.tracks[0].shapes[0].points, keyframe.points);
+
+    QJsonObject legacy = rectangle.toJson();
+    legacy.insert(QStringLiteral("rotation"), -15.5);
+    EXPECT_DOUBLE_EQ(Shape::fromJson(legacy).rotation, 344.5);
+}
+
+TEST(Annotation, RotationNormalizationDropsNegativeAngles)
+{
+    EXPECT_DOUBLE_EQ(normalizeRotation(-15.5), 344.5);
+    EXPECT_DOUBLE_EQ(normalizeRotation(-360.0), 0.0);
+    EXPECT_DOUBLE_EQ(normalizeRotation(360.0), 0.0);
+    EXPECT_DOUBLE_EQ(normalizeRotation(720.5), 0.5);
+    EXPECT_FALSE(std::signbit(normalizeRotation(-0.0)));
+}
+
+TEST(Annotation, RectangleTrackInterpolatesAcrossZero)
+{
+    Track track = LabeledData::fromJson(sampleData()).tracks[0];
+    track.shapes[0].rotation = 350.0;
+    track.shapes[1].rotation = 10.0;
+
+    const auto midpoint = track.interpolatedAt(5);
+    ASSERT_TRUE(midpoint.has_value());
+    EXPECT_DOUBLE_EQ(midpoint->rotation, 0.0);
+
+    std::swap(track.shapes[0].rotation, track.shapes[1].rotation);
+    const auto earlier = track.interpolatedAt(2);
+    ASSERT_TRUE(earlier.has_value());
+    EXPECT_DOUBLE_EQ(earlier->rotation, 6.0);
 }
 
 TEST(Annotation, TrackInterpolates)

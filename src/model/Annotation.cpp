@@ -4,6 +4,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <cmath>
 
 namespace cvat {
 
@@ -49,6 +50,14 @@ QJsonArray attributesToJson(const QVector<AttributeValue>& attributes)
 
 } // namespace
 
+double normalizeRotation(double degrees)
+{
+    const double wrapped = std::fmod(degrees, 360.0);
+    const double rotation = wrapped < 0.0 ? wrapped + 360.0 : wrapped;
+    // Also turn -0 into +0 so no angle is ever serialized with a minus sign.
+    return rotation == 360.0 || rotation == 0.0 ? 0.0 : rotation;
+}
+
 AttributeValue AttributeValue::fromJson(const QJsonObject& json)
 {
     AttributeValue value;
@@ -78,7 +87,7 @@ Shape Shape::fromJson(const QJsonObject& json)
     shape.occluded = json.value(QStringLiteral("occluded")).toBool();
     shape.outside = json.value(QStringLiteral("outside")).toBool();
     shape.zOrder = json.value(QStringLiteral("z_order")).toInt();
-    shape.rotation = json.value(QStringLiteral("rotation")).toDouble();
+    shape.rotation = normalizeRotation(json.value(QStringLiteral("rotation")).toDouble());
     shape.group = json.value(QStringLiteral("group")).toInt();
     shape.source = json.value(QStringLiteral("source")).toString(QStringLiteral("manual"));
     shape.score = json.value(QStringLiteral("score")).toDouble(1.0);
@@ -104,7 +113,7 @@ QJsonObject Shape::toJson() const
     json.insert(QStringLiteral("occluded"), occluded);
     json.insert(QStringLiteral("outside"), outside);
     json.insert(QStringLiteral("z_order"), zOrder);
-    json.insert(QStringLiteral("rotation"), rotation);
+    json.insert(QStringLiteral("rotation"), normalizeRotation(rotation));
     json.insert(QStringLiteral("group"), group);
     json.insert(QStringLiteral("source"), source);
     json.insert(QStringLiteral("score"), score);
@@ -131,7 +140,7 @@ TrackedShape TrackedShape::fromJson(const QJsonObject& json)
     shape.occluded = json.value(QStringLiteral("occluded")).toBool();
     shape.outside = json.value(QStringLiteral("outside")).toBool();
     shape.zOrder = json.value(QStringLiteral("z_order")).toInt();
-    shape.rotation = json.value(QStringLiteral("rotation")).toDouble();
+    shape.rotation = normalizeRotation(json.value(QStringLiteral("rotation")).toDouble());
     shape.attributes = attributesFromJson(json.value(QStringLiteral("attributes")).toArray());
     return shape;
 }
@@ -148,7 +157,7 @@ QJsonObject TrackedShape::toJson() const
     json.insert(QStringLiteral("occluded"), occluded);
     json.insert(QStringLiteral("outside"), outside);
     json.insert(QStringLiteral("z_order"), zOrder);
-    json.insert(QStringLiteral("rotation"), rotation);
+    json.insert(QStringLiteral("rotation"), normalizeRotation(rotation));
     json.insert(QStringLiteral("attributes"), attributesToJson(attributes));
     return json;
 }
@@ -262,7 +271,11 @@ std::optional<TrackedShape> Track::interpolatedAt(int frame) const
             result.points[i] = previous->points[i] + (next->points[i] - previous->points[i]) * t;
         }
     }
-    result.rotation = previous->rotation + (next->rotation - previous->rotation) * t;
+    double angleDelta = normalizeRotation(next->rotation - previous->rotation);
+    if (angleDelta > 180.0) {
+        angleDelta -= 360.0;
+    }
+    result.rotation = normalizeRotation(previous->rotation + angleDelta * t);
     result.occluded = previous->occluded;
     result.outside = false;
     // Attributes are discrete: keep the previous keyframe's values rather than

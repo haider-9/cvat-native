@@ -102,6 +102,9 @@ struct LabeledData {
     [[nodiscard]] bool isEmpty() const;
 };
 
+// Wrap clockwise image rotation to [0, 360) degrees.
+double normalizeRotation(double degrees);
+
 QString shapeTypeOrDefault(const QString& type);
 bool shapeTypeIsClosed(const QString& type);
 

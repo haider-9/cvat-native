@@ -803,14 +803,8 @@ void AnnotationCanvas::applyRotate(const QPointF& scenePosition, Qt::KeyboardMod
     if (modifiers & Qt::ShiftModifier) {
         degrees = std::round(degrees / 15.0) * 15.0;
     }
-    degrees = std::fmod(degrees, 360.0);
-    if (degrees <= -180.0) {
-        degrees += 360.0;
-    } else if (degrees > 180.0) {
-        degrees -= 360.0;
-    }
     dragShape_ = dragOriginal_;
-    dragShape_.rotation = degrees;
+    dragShape_.rotation = normalizeRotation(degrees);
     dragItem_->setShape(dragShape_);
 }
 
