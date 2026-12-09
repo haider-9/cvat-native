@@ -21,6 +21,7 @@ enum class Icon {
     Quit,
     Dashboard,
     About,
+    Help,
     Back,
     Save,
     Tag,

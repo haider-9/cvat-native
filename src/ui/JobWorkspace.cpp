@@ -40,6 +40,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QPalette>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
@@ -47,7 +48,6 @@
 #include <QShortcut>
 #include <QSize>
 #include <QSignalBlocker>
-#include <QSlider>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTimer>
@@ -461,6 +461,16 @@ JobWorkspace::JobWorkspace(const Job& job, AnnotationsApi* annotations, JobsApi*
     applyActionShortcuts();
     load();
 
+    // New users get a one-time tour of the workspace. The Guide button and F1
+    // reopen it at any time.
+    if (!Settings::instance().guideSeen()) {
+        QTimer::singleShot(900, this, [this]() {
+            if (!Settings::instance().guideSeen()) {
+                showGuideDialog();
+            }
+        });
+    }
+
     autosaveTimer_ = new QTimer(this);
     autosaveTimer_->setInterval(std::max(5, Settings::instance().autosaveSeconds()) * 1000);
     connect(autosaveTimer_, &QTimer::timeout, this, [this]() {
@@ -769,23 +779,29 @@ void JobWorkspace::setupUi()
     bridgeButton->setMenu(bridgeMenu);
     toolbar_->addWidget(bridgeButton);
 
+    // Undo and redo keep their curved arrows, but a text label next to each
+    // one makes them clearly different from the page-navigation chevrons.
+    toolbar_->addSeparator();
     undoAction_ = makeAction(Icon::Undo, QStringLiteral("Undo"), this);
     undoAction_->setShortcut(QKeySequence::Undo);
     undoAction_->setShortcutContext(Qt::WindowShortcut);
+    undoAction_->setToolTip(QStringLiteral("Undo the last change (Ctrl+Z)"));
     this->addAction(undoAction_);
-    toolbar_->addAction(undoAction_);
+    addPrimaryButton(undoAction_);
     connect(undoAction_, &QAction::triggered, this, [this]() { model_->undo(); });
 
     redoAction_ = makeAction(Icon::Redo, QStringLiteral("Redo"), this);
     redoAction_->setShortcut(QKeySequence::Redo);
     redoAction_->setShortcutContext(Qt::WindowShortcut);
+    redoAction_->setToolTip(QStringLiteral("Redo the last undone change (Ctrl+Shift+Z)"));
     this->addAction(redoAction_);
-    toolbar_->addAction(redoAction_);
+    addPrimaryButton(redoAction_);
     connect(redoAction_, &QAction::triggered, this, [this]() { model_->redo(); });
 
     deleteAction_ = makeAction(Icon::Trash, QStringLiteral("Delete"), this);
     deleteAction_->setShortcut(QKeySequence::Delete);
     deleteAction_->setShortcutContext(Qt::WindowShortcut);
+    deleteAction_->setToolTip(QStringLiteral("Delete the selected labels (Del)"));
     this->addAction(deleteAction_);
     toolbar_->addAction(deleteAction_);
     connect(deleteAction_, &QAction::triggered, this, &JobWorkspace::deleteSelection);
@@ -793,6 +809,8 @@ void JobWorkspace::setupUi()
     rotateAction_ = makeAction(Icon::Rotate, QStringLiteral("Rotate"), this);
     rotateAction_->setShortcut(QKeySequence(QStringLiteral("T")));
     rotateAction_->setShortcutContext(Qt::WindowShortcut);
+    rotateAction_->setToolTip(QStringLiteral(
+        "Rotate selected labels 15° clockwise (T); hold Shift for counter-clockwise"));
     rotateAction_->setStatusTip(QStringLiteral(
         "Rotate the selected labels 15° clockwise (Shift for counter-clockwise)"));
     this->addAction(rotateAction_);
@@ -803,71 +821,37 @@ void JobWorkspace::setupUi()
         rotateSelection(direction);
     });
 
+    // Page navigation is its own group with double-chevron icons and a visible
+    // page counter, so it can never be mistaken for undo/redo.
     toolbar_->addSeparator();
     previousFrameAction_ = makeAction(Icon::Previous, QStringLiteral("Previous"), this);
     previousFrameAction_->setShortcut(QKeySequence(QStringLiteral("D")));
     previousFrameAction_->setShortcutContext(Qt::WindowShortcut);
-    previousFrameAction_->setToolTip(QStringLiteral("Previous frame (D)"));
+    previousFrameAction_->setToolTip(QStringLiteral("Go to the previous page / frame (D)"));
     this->addAction(previousFrameAction_);
-    toolbar_->addAction(previousFrameAction_);
+    addPrimaryButton(previousFrameAction_);
     connect(previousFrameAction_, &QAction::triggered, this, [this, shouldIgnoreSingleKey]() {
         if (shouldIgnoreSingleKey()) return;
         setFrame(model_->currentFrame() - 1);
     });
+
+    frameNavLabel_ = new QLabel(this);
+    frameNavLabel_->setAlignment(Qt::AlignCenter);
+    frameNavLabel_->setMinimumWidth(104);
+    frameNavLabel_->setStyleSheet(QStringLiteral("font-weight: 600; padding: 0 6px;"));
+    frameNavLabel_->setToolTip(QStringLiteral("Current page and the last page of this job"));
+    toolbar_->addWidget(frameNavLabel_);
+    updateFrameNav();
+
     nextFrameAction_ = makeAction(Icon::Next, QStringLiteral("Next"), this);
     nextFrameAction_->setShortcut(QKeySequence(QStringLiteral("F")));
     nextFrameAction_->setShortcutContext(Qt::WindowShortcut);
-    nextFrameAction_->setToolTip(QStringLiteral("Next frame (F)"));
+    nextFrameAction_->setToolTip(QStringLiteral("Go to the next page / frame (F)"));
     this->addAction(nextFrameAction_);
-    toolbar_->addAction(nextFrameAction_);
+    addPrimaryButton(nextFrameAction_);
     connect(nextFrameAction_, &QAction::triggered, this, [this, shouldIgnoreSingleKey]() {
         if (shouldIgnoreSingleKey()) return;
         setFrame(model_->currentFrame() + 1);
-    });
-
-    // The footer owns the typed page number; this slider previews the target
-    // while dragging and only navigates when the handle is released.
-    frameSlider_ = new QSlider(Qt::Horizontal, this);
-    frameSlider_->setMinimumWidth(140);
-    frameSlider_->setRange(0, 0);
-    toolbar_->addWidget(frameSlider_);
-
-    framePreviewLabel_ = new QLabel(this);
-    framePreviewLabel_->setStyleSheet(QStringLiteral(
-        "color: palette(highlighted-text); background-color: palette(highlight); "
-        "border-radius: 4px; padding: 2px 7px; font-weight: 600;"));
-    framePreviewLabel_->setMinimumWidth(64);
-    framePreviewLabel_->hide();
-    toolbar_->addWidget(framePreviewLabel_);
-
-    auto showFramePreview = [this](int value) {
-        framePreviewLabel_->setText(QStringLiteral("Page %1").arg(value));
-        framePreviewLabel_->setToolTip(QStringLiteral("Release to go to page %1").arg(value));
-        framePreviewLabel_->show();
-    };
-    connect(frameSlider_, &QSlider::sliderPressed, this, [this, showFramePreview]() {
-        frameSliderDragging_ = true;
-        showFramePreview(frameSlider_->value());
-    });
-    connect(frameSlider_, &QSlider::sliderMoved, this,
-            [showFramePreview](int value) { showFramePreview(value); });
-    connect(frameSlider_, &QSlider::sliderReleased, this, [this]() {
-        frameSliderDragging_ = false;
-        if (framePreviewLabel_) {
-            framePreviewLabel_->hide();
-        }
-        if (frameSlider_->value() != model_->currentFrame()) {
-            setFrame(frameSlider_->value());
-        }
-    });
-    connect(frameSlider_, &QSlider::valueChanged, this, [this, showFramePreview](int value) {
-        if (frameSliderDragging_) {
-            showFramePreview(value);
-            return;
-        }
-        if (value != model_->currentFrame()) {
-            setFrame(value);
-        }
     });
 
     auto* goToFrame = new QAction(QStringLiteral("Go to frame…"), this);
@@ -891,6 +875,15 @@ void JobWorkspace::setupUi()
     connect(guides, &QAction::toggled, guides, [guides]() { refreshIcon(guides); });
     connect(guides, &QAction::toggled, this, [this](bool on) { canvas_->setCrosshairEnabled(on); });
     connect(fit, &QAction::triggered, this, [this]() { canvas_->fitToView(); });
+
+    toolbar_->addSeparator();
+    auto* guideAction = makeAction(Icon::Help, QStringLiteral("Guide"), this);
+    guideAction->setShortcut(QKeySequence::HelpContents);
+    guideAction->setShortcutContext(Qt::WindowShortcut);
+    guideAction->setToolTip(QStringLiteral("Open the quick guide (F1)"));
+    this->addAction(guideAction);
+    addPrimaryButton(guideAction);
+    connect(guideAction, &QAction::triggered, this, &JobWorkspace::showGuide);
 
     // Right-side panel toggle sits at the end of the view-control group.
     sidebarToggle_ = new QToolButton(toolbar_);
@@ -1220,10 +1213,9 @@ void JobWorkspace::connectModel()
     });
     connect(model_, &AnnotationModel::undoStackChanged, this, [this]() { updateActions(); });
     connect(model_, &AnnotationModel::frameChanged, this, [this](int frame) {
-        QSignalBlocker sliderBlocker(frameSlider_);
         QSignalBlocker pageBlocker(pageSpin_);
-        frameSlider_->setValue(frame);
         pageSpin_->setValue(frame);
+        updateFrameNav();
     });
 }
 
@@ -1323,12 +1315,10 @@ void JobWorkspace::loadMeta()
         const int start = firstFrame();
         const int stop = lastFrame();
         if (stop >= start) {
-            QSignalBlocker sliderBlocker(frameSlider_);
-            frameSlider_->setRange(start, stop);
             QSignalBlocker pageBlocker(pageSpin_);
             pageSpin_->setRange(start, stop);
             pageTotalLabel_->setText(QStringLiteral("of %1").arg(stop));
-            frameSlider_->setValue(model_->currentFrame());
+            updateFrameNav();
         }
     });
 }
@@ -1418,14 +1408,25 @@ void JobWorkspace::setFrame(int frame)
     requestedFrame_ = clamped;
     model_->setCurrentFrame(clamped);
     {
-        QSignalBlocker sliderBlocker(frameSlider_);
         QSignalBlocker pageBlocker(pageSpin_);
-        frameSlider_->setValue(clamped);
         pageSpin_->setValue(clamped);
+        updateFrameNav();
     }
     frameDebounce_->start();
     refreshObjects();
     updateTitle();
+}
+
+void JobWorkspace::updateFrameNav()
+{
+    if (!frameNavLabel_ || !model_) {
+        return;
+    }
+    const int current = model_->currentFrame();
+    const int last = lastFrame();
+    frameNavLabel_->setText(QStringLiteral("Page %1 / %2").arg(current).arg(last));
+    frameNavLabel_->setToolTip(QStringLiteral(
+        "Page %1 of %2 — use Previous/Next, D/F, or Ctrl+G").arg(current).arg(last));
 }
 
 void JobWorkspace::requestFrame(int frame)
@@ -1633,6 +1634,239 @@ void JobWorkspace::applyActionShortcuts()
         actions[i]->setToolTip(QStringLiteral("%1 (%2)").arg(actions[i]->text(),
                                                              names.join(QStringLiteral(" / "))));
     }
+}
+
+void JobWorkspace::showGuide()
+{
+    showGuideDialog();
+}
+
+void JobWorkspace::showGuideDialog()
+{
+    Settings::instance().setGuideSeen(true);
+    Settings::instance().sync();
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("CVAT Native guide"));
+    dialog.setWindowIcon(makeIcon(Icon::Help));
+    dialog.resize(820, 720);
+
+    auto* root = new QVBoxLayout(&dialog);
+    root->setContentsMargins(18, 16, 18, 14);
+    root->setSpacing(10);
+
+    auto* title = new QLabel(&dialog);
+    title->setTextFormat(Qt::RichText);
+    title->setText(QStringLiteral(
+        "<div style=\"font-size:18pt; font-weight:700;\">Welcome to CVAT Native</div>"
+        "<div>Version %1 · a fast desktop client for your CVAT server.</div>")
+        .arg(QString::fromLatin1(CVATNATIVE_VERSION)));
+    root->addWidget(title);
+
+    auto* intro = new QLabel(QStringLiteral(
+        "Open a job, pick a class, then draw on the frame. Changes stay on your computer "
+        "until you press Save. The rows below show the icon, the keys and what each "
+        "control does."), &dialog);
+    intro->setWordWrap(true);
+    root->addWidget(intro);
+
+    auto* scroll = new QScrollArea(&dialog);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::StyledPanel);
+    auto* body = new QWidget(scroll);
+    auto* bodyLayout = new QVBoxLayout(body);
+    bodyLayout->setContentsMargins(8, 8, 8, 8);
+    bodyLayout->setSpacing(2);
+    scroll->setWidget(body);
+    root->addWidget(scroll, 1);
+
+    const QString muted = palette().color(QPalette::PlaceholderText).name();
+    const QString badge = palette().color(QPalette::AlternateBase).name();
+
+    auto addSection = [body, bodyLayout](const QString& text) {
+        auto* label = new QLabel(body);
+        label->setTextFormat(Qt::RichText);
+        label->setText(QStringLiteral(
+            "<div style=\"font-size:11.5pt; font-weight:700; margin-top:12px;\">%1</div>")
+            .arg(text.toHtmlEscaped()));
+        bodyLayout->addWidget(label);
+    };
+
+    auto addRow = [body, bodyLayout, muted, badge](
+                      Icon icon, const QString& name, const QString& keys,
+                      const QString& description) {
+        auto* row = new QWidget(body);
+        auto* line = new QHBoxLayout(row);
+        line->setContentsMargins(6, 3, 6, 3);
+        line->setSpacing(10);
+
+        auto* iconLabel = new QLabel(row);
+        iconLabel->setFixedSize(26, 26);
+        iconLabel->setPixmap(makeIcon(icon).pixmap(22, 22));
+        iconLabel->setAlignment(Qt::AlignTop | Qt::AlignHCenter);
+        line->addWidget(iconLabel, 0, Qt::AlignTop);
+
+        auto* text = new QLabel(row);
+        text->setTextFormat(Qt::RichText);
+        text->setWordWrap(true);
+        QString keyBadge;
+        if (!keys.isEmpty()) {
+            keyBadge = QStringLiteral(
+                "&nbsp;&nbsp;<span style=\"font-family:monospace; font-weight:600; "
+                "background-color:%1; padding:1px 5px;\">%2</span>")
+                .arg(badge, keys.toHtmlEscaped());
+        }
+        text->setText(QStringLiteral(
+            "<span style=\"font-weight:600;\">%1</span>%2<br>"
+            "<span style=\"color:%3;\">%4</span>")
+            .arg(name.toHtmlEscaped(), keyBadge, muted, description.toHtmlEscaped()));
+        line->addWidget(text, 1);
+        bodyLayout->addWidget(row);
+    };
+
+    auto addKeyRow = [body, bodyLayout, muted, badge](
+                         const QString& keys, const QString& description) {
+        auto* row = new QWidget(body);
+        auto* line = new QHBoxLayout(row);
+        line->setContentsMargins(42, 2, 6, 2);
+        line->setSpacing(10);
+        auto* keyLabel = new QLabel(row);
+        keyLabel->setTextFormat(Qt::RichText);
+        keyLabel->setText(QStringLiteral(
+            "<span style=\"font-family:monospace; font-weight:600; background-color:%1; "
+            "padding:1px 5px;\">%2</span>").arg(badge, keys.toHtmlEscaped()));
+        keyLabel->setMinimumWidth(150);
+        line->addWidget(keyLabel, 0, Qt::AlignTop);
+        auto* text = new QLabel(description, row);
+        text->setWordWrap(true);
+        text->setStyleSheet(QStringLiteral("color: %1;").arg(muted));
+        line->addWidget(text, 1);
+        bodyLayout->addWidget(row);
+    };
+
+    addSection(QStringLiteral("Toolbar"));
+
+    addRow(Icon::Back, QStringLiteral("Back"), QStringLiteral("Alt+Left"),
+           QStringLiteral("Return to the job dashboard."));
+    addRow(Icon::Update, QStringLiteral("Refresh"), QString(),
+           QStringLiteral("Reload this job, its labels and its annotations from the server."));
+    addRow(Icon::Save, QStringLiteral("Save"), QStringLiteral("Ctrl+S"),
+           QStringLiteral("Upload the current frame's changes to the CVAT server."));
+    addRow(Icon::Pointer, QStringLiteral("Select"), QStringLiteral("Q"),
+           QStringLiteral("Select labels; drag to move, drag a square handle to resize, or "
+                          "drag the round grip to rotate."));
+    addRow(Icon::SelectionBox, QStringLiteral("Selection box"), QStringLiteral("E"),
+           QStringLiteral("Drag a rectangle to select several labels. Hold Ctrl to add to "
+                          "the current selection."));
+    addRow(Icon::Box, QStringLiteral("Draw"), QStringLiteral("N or R"),
+           QStringLiteral("Draw a rectangle with the active class. Choose the class first."));
+    addRow(Icon::Tag, QStringLiteral("Change class"), QStringLiteral("L"),
+           QStringLiteral("Choose the active class, or create a new class for this job."));
+    addRow(Icon::Layers, QStringLiteral("Bridge tools"), QString(),
+           QStringLiteral("Copy/paste annotations, grow or shrink rectangles, move "
+                          "annotations, relabel, and delete."));
+    addRow(Icon::Undo, QStringLiteral("Undo"), QStringLiteral("Ctrl+Z"),
+           QStringLiteral("Step backwards through your edits."));
+    addRow(Icon::Redo, QStringLiteral("Redo"), QStringLiteral("Ctrl+Shift+Z"),
+           QStringLiteral("Reapply an edit you undone."));
+    addRow(Icon::Rotate, QStringLiteral("Rotate"), QStringLiteral("T"),
+           QStringLiteral("Rotate selected boxes 15° clockwise. Hold Shift for "
+                          "counter-clockwise."));
+    addRow(Icon::Trash, QStringLiteral("Delete"), QStringLiteral("Del"),
+           QStringLiteral("Delete the selected labels on this frame."));
+    addRow(Icon::Previous, QStringLiteral("Previous page"), QStringLiteral("D"),
+           QStringLiteral("Go to the previous frame. The page counter sits between the "
+                          "Previous and Next buttons."));
+    addRow(Icon::Next, QStringLiteral("Next page"), QStringLiteral("F"),
+           QStringLiteral("Go to the next frame."));
+    addRow(Icon::ZoomIn, QStringLiteral("Zoom in"), QString(),
+           QStringLiteral("Zoom the canvas in around its centre."));
+    addRow(Icon::ZoomOut, QStringLiteral("Zoom out"), QString(),
+           QStringLiteral("Zoom the canvas out."));
+    addRow(Icon::FitView, QStringLiteral("Fit"), QString(),
+           QStringLiteral("Fit the whole frame in the window."));
+    addRow(Icon::Crosshair, QStringLiteral("Guides"), QString(),
+           QStringLiteral("Toggle the crosshair guides that follow the pointer."));
+    addRow(Icon::Sidebar, QStringLiteral("Sidebar"), QString(),
+           QStringLiteral("Show or hide the labels, auto actions and object list."));
+    addRow(Icon::Help, QStringLiteral("Guide"), QStringLiteral("F1"),
+           QStringLiteral("Open this guide at any time."));
+
+    addSection(QStringLiteral("On the canvas"));
+
+    addRow(Icon::Pointer, QStringLiteral("Move"), QStringLiteral("Drag"),
+           QStringLiteral("Drag a selected label to move it."));
+    addRow(Icon::Pointer, QStringLiteral("Resize"), QStringLiteral("Drag a handle"),
+           QStringLiteral("Drag one of the eight square handles. Rotated boxes keep "
+                          "their angle while resizing."));
+    addRow(Icon::Rotate, QStringLiteral("Rotate"), QStringLiteral("Drag the round grip"),
+           QStringLiteral("Drag the round handle above a selected box. Hold Shift to "
+                          "snap to 15° steps."));
+    addRow(Icon::SelectionBox, QStringLiteral("Multi-select"), QStringLiteral("Ctrl+click"),
+           QStringLiteral("Add or remove individual labels from the selection."));
+    addRow(Icon::SelectionBox, QStringLiteral("Area select"),
+           QStringLiteral("E then drag"),
+           QStringLiteral("Turn on Selection box, then drag over several labels."));
+    addRow(Icon::Pointer, QStringLiteral("Pan"),
+           QStringLiteral("Middle-drag or Space+drag"),
+           QStringLiteral("Move around a zoomed frame."));
+    addRow(Icon::ZoomIn, QStringLiteral("Zoom"), QStringLiteral("Mouse wheel"),
+           QStringLiteral("Zoom around the pointer."));
+    addRow(Icon::Tag, QStringLiteral("Class search"), QStringLiteral("Right-click"),
+           QStringLiteral("Right-click a label to search its class, rotate it, or open "
+                          "the bridge actions."));
+
+    addSection(QStringLiteral("Footer and settings"));
+
+    addRow(Icon::Pointer, QStringLiteral("Page box"), QStringLiteral("Enter"),
+           QStringLiteral("Type a page number in the footer and press Enter to jump there."));
+    addRow(Icon::Tag, QStringLiteral("Bind keys…"), QString(),
+           QStringLiteral("Choose the class for each Ctrl/Alt+number key and the class "
+                          "used for tags."));
+    addRow(Icon::Settings, QStringLiteral("Action shortcuts…"), QString(),
+           QStringLiteral("Rebind Copy label, Place label, Save, Rotate, Delete, Previous "
+                          "page and Next page."));
+
+    addSection(QStringLiteral("Keyboard shortcuts"));
+
+    addKeyRow(QStringLiteral("Ctrl+Z / Ctrl+Shift+Z"), QStringLiteral("Undo / redo."));
+    addKeyRow(QStringLiteral("Ctrl+C / Ctrl+V"),
+              QStringLiteral("Copy / paste the selected annotations on this frame."));
+    addKeyRow(QStringLiteral("C / V"),
+              QStringLiteral("Copy a label's class and size / place it on the frame."));
+    addKeyRow(QStringLiteral("Shift+L"),
+              QStringLiteral("Change the class of selected labels without touching their "
+                             "geometry."));
+    addKeyRow(QStringLiteral("[ / ]"), QStringLiteral("Previous / next class."));
+    addKeyRow(QStringLiteral("Ctrl+number"),
+              QStringLiteral("Change the selected labels' class, or set the active class "
+                             "when nothing is selected."));
+    addKeyRow(QStringLiteral("Alt+number"),
+              QStringLiteral("Same as Ctrl+number, using the Alt-bound classes."));
+    addKeyRow(QStringLiteral("Ctrl+Shift+number"),
+              QStringLiteral("Add a tag of the Alt-bound class on this frame."));
+    addKeyRow(QStringLiteral("Ctrl+G"), QStringLiteral("Jump to a frame number."));
+    addKeyRow(QStringLiteral("D / F"), QStringLiteral("Previous / next page."));
+    addKeyRow(QStringLiteral("F11"), QStringLiteral("Toggle fullscreen."));
+    addKeyRow(QStringLiteral("Alt+Left"), QStringLiteral("Back to the dashboard."));
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    auto* bindButton = buttons->addButton(QStringLiteral("Bind keys…"),
+                                          QDialogButtonBox::ActionRole);
+    auto* shortcutButton = buttons->addButton(QStringLiteral("Action shortcuts…"),
+                                              QDialogButtonBox::ActionRole);
+    connect(bindButton, &QPushButton::clicked, &dialog, [this, &dialog]() {
+        dialog.accept();
+        QTimer::singleShot(0, this, [this]() { showHotkeyDialog(); });
+    });
+    connect(shortcutButton, &QPushButton::clicked, &dialog, [this, &dialog]() {
+        dialog.accept();
+        QTimer::singleShot(0, this, [this]() { showActionShortcuts(); });
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    root->addWidget(buttons);
+
+    dialog.exec();
 }
 
 void JobWorkspace::showActionShortcuts()

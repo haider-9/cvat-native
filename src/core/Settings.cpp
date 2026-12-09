@@ -158,6 +158,16 @@ void Settings::setShowMiniMap(bool enabled)
     d->settings.setValue(QStringLiteral("view/showMiniMap"), enabled);
 }
 
+bool Settings::guideSeen() const
+{
+    return d->settings.value(QStringLiteral("help/guideSeen"), false).toBool();
+}
+
+void Settings::setGuideSeen(bool seen)
+{
+    d->settings.setValue(QStringLiteral("help/guideSeen"), seen);
+}
+
 bool Settings::multiLabelCopy() const
 {
     return d->settings.value(QStringLiteral("editing/multiLabelCopy"), false).toBool();

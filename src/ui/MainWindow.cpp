@@ -190,6 +190,10 @@ void MainWindow::setupUi()
             [this]() { checkForUpdates(true); });
     helpMenu->addAction(updateAction_);
 
+    auto* guideAction = makeAction(Icon::Help, QStringLiteral("&Guide"), this);
+    connect(guideAction, &QAction::triggered, this, &MainWindow::showGuide);
+    helpMenu->addAction(guideAction);
+
     helpMenu->addSeparator();
     auto* aboutAction = makeAction(Icon::About, QStringLiteral("&About CVAT Native"), this);
     connect(aboutAction, &QAction::triggered, this, &MainWindow::showAbout);
@@ -403,6 +407,19 @@ void MainWindow::showSettings()
         // for dialogs that accept without emitting.
         applySettings();
     }
+}
+
+void MainWindow::showGuide()
+{
+    if (workspace_) {
+        workspace_->showGuide();
+        return;
+    }
+    QMessageBox::information(
+        this, QStringLiteral("CVAT Native guide"),
+        QStringLiteral("Open a job to see the interactive guide. It explains every toolbar "
+                       "button, canvas gesture and keyboard shortcut. Inside a job, press F1 "
+                       "or use the Guide button."));
 }
 
 void MainWindow::showAbout()

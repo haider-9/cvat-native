@@ -57,6 +57,10 @@ public:
     bool showMiniMap() const;
     void setShowMiniMap(bool enabled);
 
+    // The guide opens automatically the first time a job workspace is shown.
+    bool guideSeen() const;
+    void setGuideSeen(bool seen);
+
     bool multiLabelCopy() const; // area-select + copy/paste several labels at once
     void setMultiLabelCopy(bool enabled);
 

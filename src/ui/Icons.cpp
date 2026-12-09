@@ -83,6 +83,20 @@ void drawIcon(QPainter& p, Icon icon)
         p.setBrush(Qt::NoBrush);
         break;
 
+    case Icon::Help: {
+        // Question mark in a circle: open the quick guide.
+        p.drawEllipse(QRectF(3, 3, 18, 18));
+        QPainterPath question;
+        question.moveTo(9, 9.5);
+        question.cubicTo(9, 6.5, 15, 6.5, 15, 9.5);
+        question.cubicTo(15, 12, 12, 11.5, 12, 14.5);
+        p.drawPath(question);
+        p.setBrush(p.pen().color());
+        p.drawEllipse(QPointF(12, 17.5), 1.1, 1.1);
+        p.setBrush(Qt::NoBrush);
+        break;
+    }
+
     case Icon::Update:
         // Down arrow into a tray: "download a newer version".
         p.drawLine(QPointF(12, 4), QPointF(12, 15));
@@ -162,11 +176,14 @@ void drawIcon(QPainter& p, Icon icon)
         break;
 
     case Icon::Previous:
-        p.drawPolyline(QPolygonF{QPointF(14, 6), QPointF(8, 12), QPointF(14, 18)});
+        // Double chevron: page navigation, deliberately distinct from undo.
+        p.drawPolyline(QPolygonF{QPointF(13, 6), QPointF(7, 12), QPointF(13, 18)});
+        p.drawPolyline(QPolygonF{QPointF(20, 6), QPointF(14, 12), QPointF(20, 18)});
         break;
 
     case Icon::Next:
-        p.drawPolyline(QPolygonF{QPointF(10, 6), QPointF(16, 12), QPointF(10, 18)});
+        p.drawPolyline(QPolygonF{QPointF(11, 6), QPointF(17, 12), QPointF(11, 18)});
+        p.drawPolyline(QPolygonF{QPointF(4, 6), QPointF(10, 12), QPointF(4, 18)});
         break;
 
     case Icon::Pointer:

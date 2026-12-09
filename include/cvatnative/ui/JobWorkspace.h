@@ -17,7 +17,6 @@ class QDialog;
 class QLabel;
 class QListWidget;
 class QResizeEvent;
-class QSlider;
 class QSpinBox;
 class QSplitter;
 class QTimer;
@@ -51,6 +50,8 @@ public:
 
     void applySettings();
     void addFullscreenControl(QAction* action);
+    // Opens the quick guide that explains the workspace, toolbar and shortcuts.
+    void showGuide();
 
     // Asks the user about unsaved work before emitting backRequested().
     void requestBack();
@@ -99,6 +100,8 @@ private:
     void scheduleAutoKey(bool draw);
     void dispatchAutoKey(Qt::Key key);
     void showHotkeyDialog();
+    void showGuideDialog();
+    void updateFrameNav();
     void showNewLabelDialog();
     void showLabelContextMenu(const QString& key, const QPoint& globalPos);
     void showGrowDialog();
@@ -132,10 +135,8 @@ private:
     QLabel* dirtyLabel_ = nullptr;
     QSpinBox* pageSpin_ = nullptr;
     QLabel* pageTotalLabel_ = nullptr;
-    QLabel* framePreviewLabel_ = nullptr;
+    QLabel* frameNavLabel_ = nullptr;
     ToastWidget* toast_ = nullptr;
-    QSlider* frameSlider_ = nullptr;
-    bool frameSliderDragging_ = false;
     QToolBar* toolbar_ = nullptr;
     QSplitter* splitter_ = nullptr;
     QWidget* sidePanel_ = nullptr;

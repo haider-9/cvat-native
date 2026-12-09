@@ -62,6 +62,7 @@ private:
 
     void showSettings();
     void showAbout();
+    void showGuide();
     void updateSessionUi();
 
     [[nodiscard]] QString displayUser() const;
