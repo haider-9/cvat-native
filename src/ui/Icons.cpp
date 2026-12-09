@@ -147,6 +147,12 @@ void drawIcon(QPainter& p, Icon icon)
         p.restore();
         break;
 
+    case Icon::Rotate:
+        // Circular arrow: rotate the selected label.
+        p.drawArc(QRectF(5, 5, 14, 14), 40 * 16, 280 * 16);
+        p.drawPolyline(QPolygonF{QPointF(18, 3), QPointF(20, 9), QPointF(14, 8)});
+        break;
+
     case Icon::Trash:
         p.drawLine(QPointF(4, 6), QPointF(20, 6));
         p.drawPolyline(QPolygonF{QPointF(9, 6), QPointF(9, 3), QPointF(15, 3), QPointF(15, 6)});

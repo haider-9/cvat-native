@@ -113,7 +113,7 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
 
 private:
-    enum class Interaction { None, Move, Resize, CreateRectangle, Pan, PlaceTemplate, SelectArea };
+    enum class Interaction { None, Move, Resize, Rotate, CreateRectangle, Pan, PlaceTemplate, SelectArea };
 
     void updateSelectionVisuals();
     void updateCrosshair();
@@ -140,8 +140,14 @@ private:
                            bool additive);
     void applyMove(const QPointF& scenePosition);
     void applyResize(const QPointF& scenePosition);
+    void applyRotate(const QPointF& scenePosition, Qt::KeyboardModifiers modifiers);
     void zoomAt(const QPoint& viewportPosition, double factor);
     [[nodiscard]] AnnotationItem* annotationAt(const QPointF& scenePosition) const;
+    // A handle (including the rotation grip) of an already selected item under
+    // the point. The rotation grip sits outside the shape, so normal hit
+    // testing cannot find it.
+    [[nodiscard]] AnnotationItem* handleItemAt(const QPointF& scenePosition,
+                                               int* handle = nullptr) const;
     [[nodiscard]] cvat::Shape shapeAtScenePoint(const QPointF& point) const;
 
     AnnotationModel* model_ = nullptr;

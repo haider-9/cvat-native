@@ -587,7 +587,7 @@ QVector<QString> AnnotationModel::hitCandidates(double x, double y, double toler
         if (!Geometry::hitTest(visible.shape, x, y, tolerance)) {
             continue;
         }
-        const RectD box = Geometry::boundingRect(visible.shape.points);
+        const RectD box = Geometry::shapeBounds(visible.shape);
         found.push_back({visible.key, box.width * box.height, visible.shape.zOrder,
                          visible.objectId});
     }

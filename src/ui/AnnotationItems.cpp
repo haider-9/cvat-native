@@ -31,19 +31,10 @@ AnnotationItem::AnnotationItem(QString key, Shape shape, QColor color, QString l
 QPolygonF AnnotationItem::polygon() const
 {
     QPolygonF result;
-    if (type_ == QStringLiteral("rectangle") || type_ == QStringLiteral("ellipse") ||
-        type_ == QStringLiteral("mask")) {
-        if (shape_.points.size() >= 4) {
-            const RectD rect = Geometry::rectangle(shape_.points);
-            result << QPointF(rect.x, rect.y)
-                   << QPointF(rect.x + rect.width, rect.y)
-                   << QPointF(rect.x + rect.width, rect.y + rect.height)
-                   << QPointF(rect.x, rect.y + rect.height);
-        }
-        return result;
-    }
-    for (qsizetype i = 0; i + 1 < shape_.points.size(); i += 2) {
-        result << QPointF(shape_.points[i], shape_.points[i + 1]);
+    const QVector<double> outline = Geometry::outline(shape_);
+    result.reserve(outline.size() / 2);
+    for (qsizetype i = 0; i + 1 < outline.size(); i += 2) {
+        result << QPointF(outline[i], outline[i + 1]);
     }
     return result;
 }
@@ -56,8 +47,9 @@ bool AnnotationItem::closed() const
 QRectF AnnotationItem::boundingRect() const
 {
     const QRectF points = polygon().boundingRect();
-    // Room for cosmetic pens, vertex handles and the label above the object.
-    return points.adjusted(-12, -28, 12, 12);
+    // Room for cosmetic pens, vertex handles, the rotation handle and the
+    // label above the object.
+    return points.adjusted(-42, -42, 42, 42);
 }
 
 QVector<QPointF> AnnotationItem::handlePoints() const
@@ -71,7 +63,7 @@ QVector<QPointF> AnnotationItem::handlePoints() const
     // Indices 0-3 are the corners (TL, TR, BR, BL); 4-7 are the midpoints of the
     // top, right, bottom and left edges, giving eight handles as in CVAT.
     QVector<QPointF> handles;
-    handles.reserve(8);
+    handles.reserve(9);
     for (const QPointF& corner : corners) {
         handles.push_back(corner);
     }
@@ -79,6 +71,16 @@ QVector<QPointF> AnnotationItem::handlePoints() const
         const QPointF& a = corners[i];
         const QPointF& b = corners[(i + 1) % 4];
         handles.push_back(QPointF((a.x() + b.x()) / 2.0, (a.y() + b.y()) / 2.0));
+    }
+    // Index 8 is the rotation grip, offset from the top edge along the box's
+    // own "up" direction so it follows a rotated box.
+    const QPointF center = (corners[0] + corners[2]) / 2.0;
+    const QPointF topMid = handles[4];
+    QPointF up = topMid - center;
+    const double length = std::hypot(up.x(), up.y());
+    if (length > 1e-9) {
+        up /= length;
+        handles.push_back(topMid + up * 24.0);
     }
     return handles;
 }
@@ -191,9 +193,17 @@ void AnnotationItem::paint(QPainter* painter, const QStyleOptionGraphicsItem* op
         const double handle = 7.0 / std::max(0.05, scale);
         painter->setPen(QPen(QColor(30, 30, 30), 1.0 / std::max(0.05, scale)));
         painter->setBrush(Qt::white);
-        for (const auto& point : handlePoints()) {
-            painter->drawRect(QRectF(point.x() - handle / 2.0, point.y() - handle / 2.0,
-                                     handle, handle));
+        const QVector<QPointF> handles = handlePoints();
+        for (qsizetype i = 0; i < handles.size(); ++i) {
+            const QPointF& point = handles[i];
+            if (i == 8) {
+                // Rotation grip: a round handle joined to the top edge.
+                painter->drawLine(handles[4], point);
+                painter->drawEllipse(point, handle * 0.62, handle * 0.62);
+            } else {
+                painter->drawRect(QRectF(point.x() - handle / 2.0, point.y() - handle / 2.0,
+                                         handle, handle));
+            }
         }
         painter->setBrush(color_);
     }

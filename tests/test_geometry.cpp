@@ -83,3 +83,36 @@ TEST(Geometry, HitTestPointsIndividually)
     EXPECT_TRUE(Geometry::hitTest(points, 0, 1, 2));
     EXPECT_FALSE(Geometry::hitTest(points, 50, 0, 2));
 }
+
+TEST(Geometry, RotatedRectangleUsesRotatedOutline)
+{
+    Shape rectangle;
+    rectangle.type = QStringLiteral("rectangle");
+    rectangle.points = {0, 0, 100, 50};
+    rectangle.rotation = 90.0;
+
+    // The 100x50 box turns into a 50x100 box around its centre (50, 25).
+    const RectD bounds = Geometry::shapeBounds(rectangle);
+    EXPECT_NEAR(bounds.x, 25, 1e-9);
+    EXPECT_NEAR(bounds.y, -25, 1e-9);
+    EXPECT_NEAR(bounds.width, 50, 1e-9);
+    EXPECT_NEAR(bounds.height, 100, 1e-9);
+
+    EXPECT_TRUE(Geometry::hitTest(rectangle, 50, -20, 1));
+    EXPECT_TRUE(Geometry::hitTest(rectangle, 50, 70, 1));
+    EXPECT_FALSE(Geometry::hitTest(rectangle, 10, 25, 1));
+    EXPECT_FALSE(Geometry::hitTest(rectangle, 90, 25, 1));
+
+    const QVector<double> outline = Geometry::outline(rectangle);
+    ASSERT_EQ(outline.size(), 8);
+}
+
+TEST(Geometry, FreeFormShapesIgnoreRotation)
+{
+    Shape polygon;
+    polygon.type = QStringLiteral("polygon");
+    polygon.points = {0, 0, 100, 0, 100, 100, 0, 100};
+    polygon.rotation = 45.0;
+    EXPECT_EQ(Geometry::outline(polygon), polygon.points);
+    EXPECT_TRUE(Geometry::hitTest(polygon, 50, 50, 1));
+}

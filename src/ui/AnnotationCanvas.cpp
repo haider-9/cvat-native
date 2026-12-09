@@ -15,6 +15,7 @@
 #include <QPainterPath>
 #include <QScrollBar>
 #include <QWheelEvent>
+#include <QtMath>
 
 #include <algorithm>
 #include <cmath>
@@ -174,7 +175,7 @@ QSet<QString> AnnotationCanvas::shapesInsideRect(const QRectF& rect) const
     // Match CVAT's region selector: a shape is selected when the selection
     // rectangle fully contains its bounding box. Tags have no geometry here.
     for (const auto& visible : model_->visibleShapes()) {
-        if (rect.contains(Geometry::bounds(visible.shape.points))) {
+        if (rect.contains(Geometry::shapeBounds(visible.shape).toRectF())) {
             keys.insert(visible.key);
         }
     }
@@ -481,6 +482,31 @@ AnnotationItem* AnnotationCanvas::itemForKey(const QString& key) const
     return nullptr;
 }
 
+AnnotationItem* AnnotationCanvas::handleItemAt(const QPointF& scenePosition, int* handle) const
+{
+    if (!model_) {
+        return nullptr;
+    }
+    const auto& selection = model_->selection();
+    if (selection.isEmpty()) {
+        return nullptr;
+    }
+    const double tolerance = 10.0 / std::max(0.05, zoom());
+    for (auto* item : items_) {
+        if (!selection.contains(item->key())) {
+            continue;
+        }
+        const int found = item->handleAt(item->mapFromScene(scenePosition), tolerance);
+        if (found >= 0) {
+            if (handle) {
+                *handle = found;
+            }
+            return item;
+        }
+    }
+    return nullptr;
+}
+
 cvat::Shape AnnotationCanvas::shapeAtScenePoint(const QPointF& point) const
 {
     if (!model_) {
@@ -675,8 +701,13 @@ void AnnotationCanvas::beginMoveOrResize(AnnotationItem* item, const QPointF& sc
     dragStart_ = scenePosition;
     dragHandle_ = item->handleAt(item->mapFromScene(scenePosition),
                                  10.0 / std::max(0.05, zoom()));
-    interaction_ = dragHandle_ >= 0 ? Interaction::Resize : Interaction::Move;
-    setCursor(dragHandle_ >= 0 ? cursorForHandle(dragHandle_) : Qt::ClosedHandCursor);
+    if (dragHandle_ == 8) {
+        interaction_ = Interaction::Rotate;
+        setCursor(Qt::CrossCursor);
+    } else {
+        interaction_ = dragHandle_ >= 0 ? Interaction::Resize : Interaction::Move;
+        setCursor(dragHandle_ >= 0 ? cursorForHandle(dragHandle_) : Qt::ClosedHandCursor);
+    }
 }
 
 void AnnotationCanvas::applyMove(const QPointF& scenePosition)
@@ -703,20 +734,50 @@ void AnnotationCanvas::applyResize(const QPointF& scenePosition)
             return;
         }
         QRectF rect = Geometry::rectangle(dragShape_.points).toRectF();
+        const QPointF center = rect.center();
+        const double angle = dragShape_.rotation;
+        const bool rotated = !qFuzzyIsNull(angle);
+        // Resize in the box's own unrotated frame so a rotated box keeps its
+        // angle while a corner or edge follows the pointer.
+        auto toLocal = [&](const QPointF& point) {
+            if (!rotated) {
+                return point;
+            }
+            const double radians = qDegreesToRadians(-angle);
+            const double dx = point.x() - center.x();
+            const double dy = point.y() - center.y();
+            return QPointF(center.x() + dx * std::cos(radians) - dy * std::sin(radians),
+                           center.y() + dx * std::sin(radians) + dy * std::cos(radians));
+        };
+        const QPointF handlePos = toLocal(scenePosition);
         switch (dragHandle_) {
-        case 0: rect.setTopLeft(scenePosition); break;
-        case 1: rect.setTopRight(scenePosition); break;
-        case 2: rect.setBottomRight(scenePosition); break;
-        case 3: rect.setBottomLeft(scenePosition); break;
-        case 4: rect.setTop(scenePosition.y()); break;
-        case 5: rect.setRight(scenePosition.x()); break;
-        case 6: rect.setBottom(scenePosition.y()); break;
-        case 7: rect.setLeft(scenePosition.x()); break;
+        case 0: rect.setTopLeft(handlePos); break;
+        case 1: rect.setTopRight(handlePos); break;
+        case 2: rect.setBottomRight(handlePos); break;
+        case 3: rect.setBottomLeft(handlePos); break;
+        case 4: rect.setTop(handlePos.y()); break;
+        case 5: rect.setRight(handlePos.x()); break;
+        case 6: rect.setBottom(handlePos.y()); break;
+        case 7: rect.setLeft(handlePos.x()); break;
         default: break;
         }
         rect = rect.normalized();
         if (rect.width() < 1.0 || rect.height() < 1.0) {
             return;
+        }
+        if (rotated) {
+            // The stored points stay axis-aligned; move the box centre back to
+            // where the resized local rect sits in the rotated frame.
+            const QPointF localCenter = rect.center();
+            const double radians = qDegreesToRadians(angle);
+            const double dx = localCenter.x() - center.x();
+            const double dy = localCenter.y() - center.y();
+            const QPointF worldCenter(center.x() + dx * std::cos(radians) - dy * std::sin(radians),
+                                      center.y() + dx * std::sin(radians) + dy * std::cos(radians));
+            const double width = rect.width();
+            const double height = rect.height();
+            rect = QRectF(worldCenter.x() - width / 2.0, worldCenter.y() - height / 2.0,
+                          width, height);
         }
         dragShape_.points = {rect.left(), rect.top(), rect.right(), rect.bottom()};
     } else {
@@ -726,6 +787,30 @@ void AnnotationCanvas::applyResize(const QPointF& scenePosition)
             dragShape_.points[index + 1] = scenePosition.y();
         }
     }
+    dragItem_->setShape(dragShape_);
+}
+
+void AnnotationCanvas::applyRotate(const QPointF& scenePosition, Qt::KeyboardModifiers modifiers)
+{
+    if (!dragItem_) {
+        return;
+    }
+    const RectD rect = Geometry::rectangle(dragOriginal_.points);
+    const QPointF center = rect.center();
+    // The grip sits above the box, so a pointer straight up means 0 degrees.
+    double degrees = qRadiansToDegrees(
+        std::atan2(scenePosition.y() - center.y(), scenePosition.x() - center.x())) + 90.0;
+    if (modifiers & Qt::ShiftModifier) {
+        degrees = std::round(degrees / 15.0) * 15.0;
+    }
+    degrees = std::fmod(degrees, 360.0);
+    if (degrees <= -180.0) {
+        degrees += 360.0;
+    } else if (degrees > 180.0) {
+        degrees -= 360.0;
+    }
+    dragShape_ = dragOriginal_;
+    dragShape_.rotation = degrees;
     dragItem_->setShape(dragShape_);
 }
 
@@ -806,7 +891,12 @@ void AnnotationCanvas::mousePressEvent(QMouseEvent* event)
 
     if (tool_ == CanvasTool::Select) {
         const bool additive = event->modifiers() & Qt::ControlModifier;
-        if (AnnotationItem* item = annotationAt(scenePosition)) {
+        int handle = -1;
+        AnnotationItem* item = handleItemAt(scenePosition, &handle);
+        if (!item) {
+            item = annotationAt(scenePosition);
+        }
+        if (item) {
             beginMoveOrResize(item, scenePosition, additive);
         } else {
             if (!(event->modifiers() & Qt::ControlModifier)) {
@@ -883,6 +973,9 @@ void AnnotationCanvas::mouseMoveEvent(QMouseEvent* event)
     case Interaction::Resize:
         applyResize(scenePosition);
         return;
+    case Interaction::Rotate:
+        applyRotate(scenePosition, event->modifiers());
+        return;
     case Interaction::CreateRectangle:
         updateRectanglePreview(creationStart_, scenePosition);
         return;
@@ -907,6 +1000,11 @@ void AnnotationCanvas::mouseMoveEvent(QMouseEvent* event)
     }
 
     if (tool_ == CanvasTool::Select) {
+        int handle = -1;
+        if (handleItemAt(scenePosition, &handle)) {
+            setCursor(handle == 8 ? Qt::CrossCursor : cursorForHandle(handle));
+            return;
+        }
         AnnotationItem* item = annotationAt(scenePosition);
         // Hover only changes the cursor. Selection is changed by clicks, so
         // moving the pointer never drops a multi-selection.
@@ -914,14 +1012,7 @@ void AnnotationCanvas::mouseMoveEvent(QMouseEvent* event)
             setCursor(spacePanning_ ? Qt::OpenHandCursor : Qt::ArrowCursor);
             return;
         }
-        const bool selected = model_ && model_->selection().contains(item->key());
-        const int handle = item->handleAt(item->mapFromScene(scenePosition),
-                                          10.0 / std::max(0.05, zoom()));
-        if (selected && handle >= 0) {
-            setCursor(cursorForHandle(handle));
-        } else {
-            setCursor(Qt::OpenHandCursor);
-        }
+        setCursor(Qt::OpenHandCursor);
     }
 }
 
@@ -967,7 +1058,8 @@ void AnnotationCanvas::mouseReleaseEvent(QMouseEvent* event)
         return;
     }
 
-    if (interaction_ == Interaction::Move || interaction_ == Interaction::Resize) {
+    if (interaction_ == Interaction::Move || interaction_ == Interaction::Resize ||
+        interaction_ == Interaction::Rotate) {
         AnnotationItem* item = dragItem_;
         const bool changed = dragShape_.points != dragOriginal_.points ||
             dragShape_.rotation != dragOriginal_.rotation;
@@ -1171,9 +1263,9 @@ bool AnnotationCanvas::focusOnShape(const QString& key)
 
     QRectF rect;
     if (AnnotationItem* item = itemForKey(key)) {
-        rect = Geometry::boundingRect(item->annotationShape().points).toRectF();
+        rect = Geometry::shapeBounds(item->annotationShape()).toRectF();
     } else if (const auto visible = model_->visibleShape(key)) {
-        rect = Geometry::boundingRect(visible->shape.points).toRectF();
+        rect = Geometry::shapeBounds(visible->shape).toRectF();
     }
     if (rect.isEmpty()) {
         return false;

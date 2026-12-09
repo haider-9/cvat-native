@@ -35,6 +35,13 @@ public:
     static double distanceToShape(const Shape& shape, double x, double y);
     static bool hitTest(const Shape& shape, double x, double y, double tolerance);
 
+    // Corner/vertex outline with the shape's rotation applied. Rotation is a
+    // property of bounding-box shapes (rectangle, ellipse, cuboid, mask) and is
+    // ignored for free-form points.
+    static QVector<double> outline(const Shape& shape);
+    // Axis-aligned bounds of the rotated outline.
+    static RectD shapeBounds(const Shape& shape);
+
     static void translate(QVector<double>& points, double dx, double dy);
     static void scale(QVector<double>& points, const RectD& from, const RectD& to);
     static void rotate(QVector<double>& points, double angleDegrees, QPointF center);

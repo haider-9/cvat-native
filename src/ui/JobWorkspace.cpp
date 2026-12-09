@@ -395,10 +395,14 @@ CopiedTemplate templateFromShape(const Shape& shape, const Label* label,
 
     const QPointF centre = box.center();
     tmpl.offset = centre - anchor;
-    tmpl.width = std::max(2.0, box.width());
-    tmpl.height = std::max(2.0, box.height());
-    if (tmpl.shapeType == QStringLiteral("rectangle") ||
-        tmpl.shapeType == QStringLiteral("ellipse")) {
+    const bool boxLike = tmpl.shapeType == QStringLiteral("rectangle") ||
+                         tmpl.shapeType == QStringLiteral("ellipse") ||
+                         tmpl.shapeType == QStringLiteral("mask");
+    // The template keeps the unrotated size; rotation is stored separately.
+    const RectD rect = Geometry::rectangle(shape.points);
+    tmpl.width = std::max(2.0, boxLike ? rect.width : box.width());
+    tmpl.height = std::max(2.0, boxLike ? rect.height : box.height());
+    if (boxLike) {
         tmpl.relativePoints = {-tmpl.width / 2.0, -tmpl.height / 2.0,
                                 tmpl.width / 2.0,  tmpl.height / 2.0};
     } else {
@@ -660,32 +664,43 @@ void JobWorkspace::setupUi()
         });
     }
 
-    // CVAT-style number hotkeys: Ctrl+N relabels the selection or picks the
-    // active class for new objects; Alt+N adds a tag of that class.
-    auto addLabelHotkey = [this, shouldIgnoreSingleKey](const QString& sequence,
-                                                       int digit, bool tag) {
+    // CVAT-style number hotkeys: Ctrl+N and Alt+N both relabel the selection
+    // or pick the active class for new objects. Alt never creates a tag, so a
+    // selected drawing is changed instead of adding an extra object. Tags stay
+    // on Ctrl+Shift+number.
+    auto addLabelHotkey = [this, shouldIgnoreSingleKey](
+                              const QString& sequence, int digit, LabelShortcutMode mode) {
         auto* action = new QAction(this);
-        QList<QKeySequence> shortcuts{QKeySequence(sequence)};
-        if (tag) {
-            shortcuts.append(QKeySequence(QStringLiteral("Ctrl+Shift+%1").arg(digit)));
-        }
-        action->setShortcuts(shortcuts);
+        action->setShortcut(QKeySequence(sequence));
         action->setShortcutContext(Qt::WindowShortcut);
-        action->setToolTip(tag
-            ? QStringLiteral("%1 — add a tag of the bound class").arg(sequence)
-            : QStringLiteral("%1 — relabel selection / set the bound class").arg(sequence));
+        switch (mode) {
+        case LabelShortcutMode::Tag:
+            action->setToolTip(QStringLiteral("%1 — add a tag of the bound class").arg(sequence));
+            break;
+        case LabelShortcutMode::Alt:
+            action->setToolTip(
+                QStringLiteral("%1 — change the class of the selected label(s)").arg(sequence));
+            break;
+        case LabelShortcutMode::Ctrl:
+            action->setToolTip(
+                QStringLiteral("%1 — relabel selection / set the bound class").arg(sequence));
+            break;
+        }
         this->addAction(action);
-        connect(action, &QAction::triggered, this, [this, shouldIgnoreSingleKey, digit, tag]() {
+        connect(action, &QAction::triggered, this,
+                [this, shouldIgnoreSingleKey, digit, mode]() {
             if (shouldIgnoreSingleKey()) return;
-            applyLabelShortcut(digit, tag);
+            applyLabelShortcut(digit, mode);
         });
     };
     for (int digit = 1; digit <= 9; ++digit) {
-        addLabelHotkey(QStringLiteral("Ctrl+%1").arg(digit), digit, false);
-        addLabelHotkey(QStringLiteral("Alt+%1").arg(digit), digit, true);
+        addLabelHotkey(QStringLiteral("Ctrl+%1").arg(digit), digit, LabelShortcutMode::Ctrl);
+        addLabelHotkey(QStringLiteral("Alt+%1").arg(digit), digit, LabelShortcutMode::Alt);
+        addLabelHotkey(QStringLiteral("Ctrl+Shift+%1").arg(digit), digit, LabelShortcutMode::Tag);
     }
-    addLabelHotkey(QStringLiteral("Ctrl+0"), 0, false);
-    addLabelHotkey(QStringLiteral("Alt+0"), 0, true);
+    addLabelHotkey(QStringLiteral("Ctrl+0"), 0, LabelShortcutMode::Ctrl);
+    addLabelHotkey(QStringLiteral("Alt+0"), 0, LabelShortcutMode::Alt);
+    addLabelHotkey(QStringLiteral("Ctrl+Shift+0"), 0, LabelShortcutMode::Tag);
 
     auto* copyLabelAction = makeAction(Icon::Copy, QStringLiteral("Copy label"), this);
     copyLabelAction_ = copyLabelAction;
@@ -775,24 +790,37 @@ void JobWorkspace::setupUi()
     toolbar_->addAction(deleteAction_);
     connect(deleteAction_, &QAction::triggered, this, &JobWorkspace::deleteSelection);
 
+    rotateAction_ = makeAction(Icon::Rotate, QStringLiteral("Rotate"), this);
+    rotateAction_->setShortcut(QKeySequence(QStringLiteral("T")));
+    rotateAction_->setShortcutContext(Qt::WindowShortcut);
+    rotateAction_->setStatusTip(QStringLiteral(
+        "Rotate the selected labels 15° clockwise (Shift for counter-clockwise)"));
+    this->addAction(rotateAction_);
+    toolbar_->addAction(rotateAction_);
+    connect(rotateAction_, &QAction::triggered, this, [this]() {
+        const double direction =
+            (QGuiApplication::queryKeyboardModifiers() & Qt::ShiftModifier) ? -15.0 : 15.0;
+        rotateSelection(direction);
+    });
+
     toolbar_->addSeparator();
-    auto* previous = makeAction(Icon::Previous, QStringLiteral("Previous"), this);
-    previous->setShortcut(QKeySequence(QStringLiteral("D")));
-    previous->setShortcutContext(Qt::WindowShortcut);
-    previous->setToolTip(QStringLiteral("Previous frame (D)"));
-    this->addAction(previous);
-    toolbar_->addAction(previous);
-    connect(previous, &QAction::triggered, this, [this, shouldIgnoreSingleKey]() {
+    previousFrameAction_ = makeAction(Icon::Previous, QStringLiteral("Previous"), this);
+    previousFrameAction_->setShortcut(QKeySequence(QStringLiteral("D")));
+    previousFrameAction_->setShortcutContext(Qt::WindowShortcut);
+    previousFrameAction_->setToolTip(QStringLiteral("Previous frame (D)"));
+    this->addAction(previousFrameAction_);
+    toolbar_->addAction(previousFrameAction_);
+    connect(previousFrameAction_, &QAction::triggered, this, [this, shouldIgnoreSingleKey]() {
         if (shouldIgnoreSingleKey()) return;
         setFrame(model_->currentFrame() - 1);
     });
-    auto* next = makeAction(Icon::Next, QStringLiteral("Next"), this);
-    next->setShortcut(QKeySequence(QStringLiteral("F")));
-    next->setShortcutContext(Qt::WindowShortcut);
-    next->setToolTip(QStringLiteral("Next frame (F)"));
-    this->addAction(next);
-    toolbar_->addAction(next);
-    connect(next, &QAction::triggered, this, [this, shouldIgnoreSingleKey]() {
+    nextFrameAction_ = makeAction(Icon::Next, QStringLiteral("Next"), this);
+    nextFrameAction_->setShortcut(QKeySequence(QStringLiteral("F")));
+    nextFrameAction_->setShortcutContext(Qt::WindowShortcut);
+    nextFrameAction_->setToolTip(QStringLiteral("Next frame (F)"));
+    this->addAction(nextFrameAction_);
+    toolbar_->addAction(nextFrameAction_);
+    connect(nextFrameAction_, &QAction::triggered, this, [this, shouldIgnoreSingleKey]() {
         if (shouldIgnoreSingleKey()) return;
         setFrame(model_->currentFrame() + 1);
     });
@@ -1042,7 +1070,7 @@ void JobWorkspace::setupUi()
                                      QStringLiteral("Bind keys…"), this);
     bindKeys->setFocusPolicy(Qt::NoFocus);
     bindKeys->setToolTip(QStringLiteral(
-        "Bind labels for Ctrl+number and tags for Alt+number or Ctrl+Shift+number"));
+        "Bind classes for Ctrl/Alt+number and tags for Ctrl+Shift+number"));
     connect(bindKeys, &QPushButton::clicked, this, &JobWorkspace::showHotkeyDialog);
     footer->addWidget(bindKeys);
     auto* shortcuts = new QPushButton(QStringLiteral("Action shortcuts…"), this);
@@ -1577,12 +1605,20 @@ void JobWorkspace::dispatchAutoKey(Qt::Key key)
 
 void JobWorkspace::applyActionShortcuts()
 {
-    const QList<QAction*> actions{copyLabelAction_, pasteLabelAction_, saveAction_};
+    const QList<QAction*> actions{copyLabelAction_, pasteLabelAction_, saveAction_,
+                                  rotateAction_, deleteAction_, previousFrameAction_,
+                                  nextFrameAction_};
     const QStringList ids{QStringLiteral("copyLabel"), QStringLiteral("placeLabel"),
-                          QStringLiteral("save")};
+                          QStringLiteral("save"), QStringLiteral("rotate"),
+                          QStringLiteral("delete"), QStringLiteral("previousFrame"),
+                          QStringLiteral("nextFrame")};
     const QList<QStringList> defaults{{QStringLiteral("C")}, {QStringLiteral("V")},
                                       {QStringLiteral("S"), QKeySequence(QKeySequence::Save)
-                                                               .toString(QKeySequence::PortableText)}};
+                                                               .toString(QKeySequence::PortableText)},
+                                      {QStringLiteral("T")},
+                                      {QKeySequence(QKeySequence::Delete)
+                                           .toString(QKeySequence::PortableText)},
+                                      {QStringLiteral("D")}, {QStringLiteral("F")}};
     for (int i = 0; i < actions.size(); ++i) {
         QList<QKeySequence> keys;
         QStringList names;
@@ -1608,9 +1644,13 @@ void JobWorkspace::showActionShortcuts()
     hint->setWordWrap(true);
     layout->addRow(hint);
 
-    const QList<QAction*> actions{copyLabelAction_, pasteLabelAction_, saveAction_};
+    const QList<QAction*> actions{copyLabelAction_, pasteLabelAction_, saveAction_,
+                                  rotateAction_, deleteAction_, previousFrameAction_,
+                                  nextFrameAction_};
     const QStringList ids{QStringLiteral("copyLabel"), QStringLiteral("placeLabel"),
-                          QStringLiteral("save")};
+                          QStringLiteral("save"), QStringLiteral("rotate"),
+                          QStringLiteral("delete"), QStringLiteral("previousFrame"),
+                          QStringLiteral("nextFrame")};
     QList<QList<QKeySequenceEdit*>> rows;
     for (auto* action : actions) {
         auto* row = new QHBoxLayout;
@@ -1693,10 +1733,10 @@ void JobWorkspace::showHotkeyDialog()
     root->setSpacing(12);
 
     auto* legend = new QLabel(
-        QStringLiteral("<span style=\"color:#4c9aff;font-weight:600;\">Ctrl</span> changes the "
+        QStringLiteral("<span style=\"color:#4c9aff;font-weight:600;\">Ctrl</span> and "
+                       "<span style=\"color:#b46cf0;font-weight:600;\">Alt</span> change the "
                        "class of the selection (or the active class) &nbsp;·&nbsp; "
-                       "<span style=\"color:#b46cf0;font-weight:600;\">Alt</span> adds a tag. "
-                       "Ctrl+Shift+number also adds the Alt-bound tag."), &dialog);
+                       "Ctrl+Shift+number adds the Alt-bound tag."), &dialog);
     legend->setWordWrap(true);
     root->addWidget(legend);
 
@@ -1759,7 +1799,8 @@ void JobWorkspace::showHotkeyDialog()
         false, ctrlCombos));
     columns->addWidget(makeColumn(
         QStringLiteral("Alt + number"),
-        QStringLiteral("Add a tag of this class on the current frame."),
+        QStringLiteral("Change the class of the selected label(s), or pick the active class "
+                       "when nothing is selected. Ctrl+Shift+number adds a tag of this class."),
         true, altCombos));
     root->addLayout(columns, 1);
 
@@ -1789,15 +1830,17 @@ void JobWorkspace::showHotkeyDialog()
     dialog.exec();
 }
 
-void JobWorkspace::applyLabelShortcut(int digit, bool addTag)
+void JobWorkspace::applyLabelShortcut(int digit, LabelShortcutMode mode)
 {
     if (!model_) {
         return;
     }
-    const QString modifier = addTag ? QStringLiteral("Alt") : QStringLiteral("Ctrl");
+    const bool addTag = mode == LabelShortcutMode::Tag;
+    const bool altBinding = mode != LabelShortcutMode::Ctrl;
+    const QString modifier = altBinding ? QStringLiteral("Alt") : QStringLiteral("Ctrl");
 
-    int labelId = addTag ? Settings::instance().altHotkeyLabel(digit)
-                         : Settings::instance().ctrlHotkeyLabel(digit);
+    int labelId = altBinding ? Settings::instance().altHotkeyLabel(digit)
+                             : Settings::instance().ctrlHotkeyLabel(digit);
     if (labelId < 0 || std::none_of(labels_.cbegin(), labels_.cend(),
                                     [labelId](const Label& label) { return label.id == labelId; })) {
         // Bindings from another job fall back to this job's label order.
@@ -1869,7 +1912,7 @@ void JobWorkspace::copyLabel()
                 continue;
             }
             const Shape& shape = visible.shape;
-            const QRectF box = Geometry::bounds(shape.points);
+            const QRectF box = Geometry::shapeBounds(shape).toRectF();
             entries.push_back({templateFromShape(shape, model_->label(shape.labelId), box, QPointF()), box});
         }
         if (entries.isEmpty()) {
@@ -1915,7 +1958,7 @@ void JobWorkspace::copyLabel()
     // Use the shape's own centre as the anchor so a single label always starts
     // centred on the crosshair. Building a fresh template also discards any
     // group offset left by an earlier multi-label copy.
-    const QRectF box = Geometry::bounds(shape.points);
+    const QRectF box = Geometry::shapeBounds(shape).toRectF();
     copiedTemplate_ = templateFromShape(shape, label, box, box.center());
     copiedLabelId_ = shape.labelId;
     copiedTemplates_ = {copiedTemplate_};
@@ -2063,15 +2106,7 @@ void JobWorkspace::pasteAnnotations()
             ++skipped;
             continue;
         }
-        double minX = shape.points[0], maxX = shape.points[0];
-        double minY = shape.points[1], maxY = shape.points[1];
-        for (int i = 0; i + 1 < shape.points.size(); i += 2) {
-            minX = std::min(minX, shape.points[i]);
-            maxX = std::max(maxX, shape.points[i]);
-            minY = std::min(minY, shape.points[i + 1]);
-            maxY = std::max(maxY, shape.points[i + 1]);
-        }
-        entries.push_back({shape, QRectF(QPointF(minX, minY), QPointF(maxX, maxY))});
+        entries.push_back({shape, Geometry::shapeBounds(shape).toRectF()});
     }
     if (entries.isEmpty()) {
         setStatus(QStringLiteral("No clipboard annotations matched this job's labels"), true);
@@ -2087,32 +2122,8 @@ void JobWorkspace::pasteAnnotations()
 
     QVector<CopiedTemplate> group;
     for (const auto& entry : entries) {
-        const Shape& shape = entry.shape;
-        const Label* label = model_->label(shape.labelId);
-        const QPointF centre = entry.box.center();
-
-        CopiedTemplate t;
-        t.valid = true;
-        t.labelId = shape.labelId;
-        t.labelName = label ? label->name : QStringLiteral("label %1").arg(shape.labelId);
-        t.color = label ? QColor(label->color) : QColor(76, 154, 255);
-        t.shapeType = shape.type;
-        t.attributes = shape.attributes;
-        t.occluded = shape.occluded;
-        t.rotation = shape.rotation;
-        t.zOrder = shape.zOrder;
-        t.offset = centre - anchor;
-        t.width = std::max(2.0, entry.box.width());
-        t.height = std::max(2.0, entry.box.height());
-        if (shape.type == QStringLiteral("rectangle") || shape.type == QStringLiteral("ellipse")) {
-            t.relativePoints = {-t.width / 2.0, -t.height / 2.0, t.width / 2.0, t.height / 2.0};
-        } else {
-            for (int i = 0; i + 1 < shape.points.size(); i += 2) {
-                t.relativePoints.push_back(shape.points[i] - centre.x());
-                t.relativePoints.push_back(shape.points[i + 1] - centre.y());
-            }
-        }
-        group.push_back(t);
+        group.push_back(templateFromShape(entry.shape, model_->label(entry.shape.labelId),
+                                          entry.box, anchor));
     }
 
     // Keep the previously active class selected; the pasted group keeps its own
@@ -2299,6 +2310,14 @@ void JobWorkspace::showLabelContextMenu(const QString& key, const QPoint& global
     auto* noMatch = menu.addAction(QStringLiteral("No matching classes"));
     noMatch->setEnabled(false);
     noMatch->setVisible(false);
+
+    menu.addSeparator();
+    auto* rotateCw = menu.addAction(makeIcon(Icon::Rotate),
+                                    QStringLiteral("Rotate 15° clockwise"));
+    connect(rotateCw, &QAction::triggered, this, [this]() { rotateSelection(15.0); });
+    auto* rotateCcw = menu.addAction(makeIcon(Icon::Rotate),
+                                     QStringLiteral("Rotate 15° counter-clockwise"));
+    connect(rotateCcw, &QAction::triggered, this, [this]() { rotateSelection(-15.0); });
 
     connect(searchEdit, &QLineEdit::textChanged, &menu,
             [labelActions, noMatch](const QString& text) {
@@ -2824,6 +2843,9 @@ void JobWorkspace::updateActions()
     undoAction_->setEnabled(!saving_ && model_->canUndo());
     redoAction_->setEnabled(!saving_ && model_->canRedo());
     deleteAction_->setEnabled(!saving_ && hasSelection);
+    if (rotateAction_) {
+        rotateAction_->setEnabled(!saving_ && hasSelection);
+    }
     if (relabelSelectionAction_) {
         relabelSelectionAction_->setEnabled(!saving_ && annotationsLoaded_ && hasSelection);
     }
@@ -3200,6 +3222,52 @@ void JobWorkspace::deleteSelection()
         return;
     }
     model_->removeObjects(model_->selection());
+}
+
+void JobWorkspace::rotateSelection(double degrees)
+{
+    if (!model_ || model_->selection().isEmpty()) {
+        setStatus(QStringLiteral("Select a label to rotate"), true);
+        return;
+    }
+    const auto selection = model_->selection();
+    QVector<QPair<QString, Shape>> updates;
+    for (const auto& visible : model_->visibleShapes()) {
+        if (!selection.contains(visible.key)) {
+            continue;
+        }
+        const QString& type = visible.shape.type;
+        // Rotation belongs to bounding-box shapes. Free-form polygons and
+        // points keep their geometry untouched.
+        if (type != QStringLiteral("rectangle") && type != QStringLiteral("ellipse") &&
+            type != QStringLiteral("cuboid") && type != QStringLiteral("mask")) {
+            continue;
+        }
+        Shape shape = visible.shape;
+        double rotation = std::fmod(shape.rotation + degrees, 360.0);
+        if (rotation <= -180.0) {
+            rotation += 360.0;
+        } else if (rotation > 180.0) {
+            rotation -= 360.0;
+        }
+        shape.rotation = rotation;
+        updates.append({visible.key, shape});
+    }
+    if (updates.isEmpty()) {
+        setStatus(QStringLiteral("Only rectangles, ellipses and masks can be rotated"), true);
+        return;
+    }
+    const int changed = model_->updateVisibleShapes(updates);
+    if (changed == 0) {
+        return;
+    }
+    const QString msg = changed == 1
+        ? QStringLiteral("Rotated label to %1°; save to sync")
+              .arg(QString::number(updates.first().second.rotation))
+        : QStringLiteral("Rotated %1 labels by %2°; save to sync")
+              .arg(changed).arg(QString::number(degrees));
+    setStatus(msg);
+    showToast(QStringLiteral("✓ ") + msg, false, 2200);
 }
 
 int JobWorkspace::changeSelectionLabel(int labelId)

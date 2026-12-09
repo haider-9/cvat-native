@@ -94,7 +94,8 @@ private:
     void stepActiveLabel(int step);
     void copyAnnotations();
     void pasteAnnotations();
-    void applyLabelShortcut(int digit, bool addTag);
+    enum class LabelShortcutMode { Ctrl, Alt, Tag };
+    void applyLabelShortcut(int digit, LabelShortcutMode mode);
     void scheduleAutoKey(bool draw);
     void dispatchAutoKey(Qt::Key key);
     void showHotkeyDialog();
@@ -105,6 +106,7 @@ private:
     void showRelabelDialog(bool selectedOnly = false);
     void showDeleteDialog();
     void deleteSelection();
+    void rotateSelection(double degrees);
     int changeSelectionLabel(int labelId);
     void changeAttributes(const QVector<AttributeValue>& attributes);
     void changeOccluded(bool occluded);
@@ -143,6 +145,9 @@ private:
     QAction* undoAction_ = nullptr;
     QAction* redoAction_ = nullptr;
     QAction* deleteAction_ = nullptr;
+    QAction* rotateAction_ = nullptr;
+    QAction* previousFrameAction_ = nullptr;
+    QAction* nextFrameAction_ = nullptr;
     QAction* relabelSelectionAction_ = nullptr;
     QActionGroup* toolGroup_ = nullptr;
     QAction* newLabelAction_ = nullptr;

@@ -30,6 +30,7 @@ enum class Icon {
     Layers,
     Undo,
     Redo,
+    Rotate,
     Trash,
     Previous,
     Next,

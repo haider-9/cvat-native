@@ -80,33 +80,44 @@ double Geometry::distanceToShape(const Shape& shape, double x, double y)
         return tolerance;
     }
     const QString type = shape.type;
+    const QVector<double> points = outline(shape);
+    if (points.size() < 2) {
+        return tolerance;
+    }
     if (type == QStringLiteral("rectangle") || type == QStringLiteral("ellipse") ||
         type == QStringLiteral("cuboid") || type == QStringLiteral("mask")) {
-        const RectD rect = rectangle(shape.points);
-        const double dx = std::max({rect.x - x, 0.0, x - (rect.x + rect.width)});
-        const double dy = std::max({rect.y - y, 0.0, y - (rect.y + rect.height)});
-        return std::hypot(dx, dy);
+        // The rotated outline is a convex quadrilateral, so a filled-area hit
+        // and the distance to any of its edges match the old axis-aligned box.
+        if (pointInPolygon(points, x, y)) {
+            return 0.0;
+        }
+        double best = tolerance;
+        const qsizetype count = points.size() / 2;
+        for (qsizetype i = 0; i < count; ++i) {
+            const qsizetype next = (i + 1) % count;
+            best = std::min(best, distanceToSegment(x, y, points[i * 2], points[i * 2 + 1],
+                                                    points[next * 2], points[next * 2 + 1]));
+        }
+        return best;
     }
 
     const bool closed = type == QStringLiteral("polygon") ||
         type == QStringLiteral("skeleton");
-    if (closed && pointInPolygon(shape.points, x, y)) {
+    if (closed && pointInPolygon(points, x, y)) {
         return 0.0;
     }
     double best = tolerance;
-    const qsizetype count = shape.points.size() / 2;
+    const qsizetype count = points.size() / 2;
     const qsizetype segments = type == QStringLiteral("points") ? 0
         : closed ? count : count - 1;
     for (qsizetype i = 0; i < segments; ++i) {
         const qsizetype next = (i + 1) % count;
-        best = std::min(best, distanceToSegment(x, y, shape.points[i * 2],
-                                                shape.points[i * 2 + 1],
-                                                shape.points[next * 2],
-                                                shape.points[next * 2 + 1]));
+        best = std::min(best, distanceToSegment(x, y, points[i * 2], points[i * 2 + 1],
+                                                points[next * 2], points[next * 2 + 1]));
     }
     if (type == QStringLiteral("points")) {
-        for (qsizetype i = 0; i + 1 < shape.points.size(); i += 2) {
-            best = std::min(best, std::hypot(x - shape.points[i], y - shape.points[i + 1]));
+        for (qsizetype i = 0; i + 1 < points.size(); i += 2) {
+            best = std::min(best, std::hypot(x - points[i], y - points[i + 1]));
         }
     }
     return best;
@@ -115,6 +126,33 @@ double Geometry::distanceToShape(const Shape& shape, double x, double y)
 bool Geometry::hitTest(const Shape& shape, double x, double y, double tolerance)
 {
     return distanceToShape(shape, x, y) <= tolerance;
+}
+
+QVector<double> Geometry::outline(const Shape& shape)
+{
+    if (shape.points.size() < 2) {
+        return {};
+    }
+    const QString type = shape.type;
+    const bool boxLike = type == QStringLiteral("rectangle") ||
+                         type == QStringLiteral("ellipse") ||
+                         type == QStringLiteral("cuboid") ||
+                         type == QStringLiteral("mask");
+    if (!boxLike) {
+        // Free-form points are not rotated; only bounding-box shapes carry a
+        // meaningful rotation in CVAT.
+        return shape.points;
+    }
+    const RectD rect = rectangle(shape.points);
+    if (qFuzzyIsNull(shape.rotation)) {
+        return rectanglePoints(rect);
+    }
+    return rotatedRectangleCorners(rect, shape.rotation);
+}
+
+RectD Geometry::shapeBounds(const Shape& shape)
+{
+    return boundingRect(outline(shape));
 }
 
 void Geometry::translate(QVector<double>& points, double dx, double dy)
