@@ -128,6 +128,10 @@ void AnnotationCanvas::setTool(CanvasTool tool)
 {
     clearPendingCreation();
     clearTemplatePlacement();
+    if (tool_ == CanvasTool::AutoAnnotate || tool == CanvasTool::AutoAnnotate) {
+        interaction_ = Interaction::None;
+        interactionBeforePan_ = Interaction::None;
+    }
     tool_ = tool;
     switch (tool_) {
     case CanvasTool::Select:
@@ -571,7 +575,9 @@ void AnnotationCanvas::updateRectanglePreview(const QPointF& start, const QPoint
     rectangleBadgeBg_->setRect(badgeX, badgeY, badgeW, badgeH);
     rectangleBadgeText_->setPos(badgeX + 5, badgeY + 2);
 
-    if (forSelection) {
+    if (tool_ == CanvasTool::AutoAnnotate) {
+        emit statusMessage(QStringLiteral("Detection area: %1").arg(dimText));
+    } else if (forSelection) {
         emit statusMessage(QStringLiteral("Area select: %1 — %2 label(s) inside")
                                .arg(dimText)
                                .arg(shapesInsideRect(rect).size()));
@@ -832,7 +838,7 @@ void AnnotationCanvas::mousePressEvent(QMouseEvent* event)
             emit statusMessage(QStringLiteral("Area selection cancelled"));
             return;
         }
-        if (interaction_ == Interaction::CreateRectangle) {
+        if (interaction_ == Interaction::CreateRectangle || tool_ == CanvasTool::AutoAnnotate) {
             clearPendingCreation();
             interaction_ = Interaction::None;
             setTool(CanvasTool::Select);
@@ -865,6 +871,13 @@ void AnnotationCanvas::mousePressEvent(QMouseEvent* event)
 
     if (interaction_ == Interaction::PlaceTemplate) {
         placeTemplateAt(scenePosition);
+        return;
+    }
+
+    if (tool_ == CanvasTool::AutoAnnotate) {
+        interaction_ = Interaction::CreateRectangle;
+        creationStart_ = scenePosition;
+        updateRectanglePreview(scenePosition, scenePosition);
         return;
     }
 
@@ -1043,6 +1056,25 @@ void AnnotationCanvas::mouseReleaseEvent(QMouseEvent* event)
                 model_->selectOnly(item->key());
             }
         }
+        return;
+    }
+
+    if (interaction_ == Interaction::CreateRectangle && tool_ == CanvasTool::AutoAnnotate) {
+        if (event->button() != Qt::LeftButton) {
+            return;
+        }
+        const QPointF end = mapToScene(event->position().toPoint());
+        const QRect region = QRectF(creationStart_, end).normalized()
+                                 .intersected(QRectF(frame_.rect())).toAlignedRect();
+        if (region.width() < 3 || region.height() < 3) {
+            clearPendingCreation();
+            interaction_ = Interaction::None;
+            emit statusMessage(QStringLiteral("Drag a larger rectangle inside the image"));
+            return;
+        }
+        setTool(CanvasTool::Select);
+        emit toolChanged(CanvasTool::Select);
+        emit detectionRegionDrawn(frame_.copy(region), region);
         return;
     }
 

@@ -51,6 +51,26 @@ changed objects as create, update, and delete patches. The document covers every
 frame in that job, so a save can include work from frames other than the one
 currently displayed.
 
+## Auto Annotate
+
+Auto Annotate selects the job’s **Dimension Line** class. Drag an area that
+includes both ends of each dimension segment and the full diagonal marks. The detector adds
+one rectangle per pair of consecutive ticks on vertical or horizontal
+lines and groups the results into one undo step. It uses Pillow and NumPy locally.
+
+Create a Python virtual environment for the detector. On Linux:
+
+```sh
+python3 -m venv ~/.local/share/cvat-native/detector
+~/.local/share/cvat-native/detector/bin/python -m pip install pillow numpy
+CVAT_NATIVE_DETECTOR_PYTHON="$HOME/.local/share/cvat-native/detector/bin/python" cvat-native
+```
+
+On Windows, use `py -3 -m venv detector`, install the same packages using
+`detector\Scripts\python.exe`, and set `CVAT_NATIVE_DETECTOR_PYTHON` to
+that executable's full path before starting CVAT Native. If the variable is
+unset, the app uses `python3` on Linux or `python` on Windows.
+
 ## Current status
 
 The project builds as C++20 with Qt 6.12 and CMake 4.5 on the target Arch

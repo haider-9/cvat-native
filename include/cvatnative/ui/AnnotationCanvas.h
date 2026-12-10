@@ -24,7 +24,7 @@ namespace cvat {
 class AnnotationItem;
 class MiniMap;
 
-enum class CanvasTool { Select, Rectangle, Polygon, Polyline, Points };
+enum class CanvasTool { Select, Rectangle, Polygon, Polyline, Points, AutoAnnotate };
 
 struct CopiedTemplate {
     bool valid = false;
@@ -95,6 +95,7 @@ signals:
     void statusMessage(const QString& message);
     void zoomChanged(double factor);
     void shapeCreated(const QString& key);
+    void detectionRegionDrawn(const QImage& crop, const QRect& region);
     void toolChanged(CanvasTool tool);
     void templatePlaced(const QString& key);
     // Emitted when an annotation is double-clicked on the canvas, so the

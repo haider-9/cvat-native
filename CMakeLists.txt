@@ -128,6 +128,11 @@ else()
 endif()
 
 qt_add_executable(cvat-native WIN32 src/app/main.cpp)
+qt_add_resources(cvat-native auto_annotation
+    PREFIX "/"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/inference"
+    FILES src/inference/detect_dimensions.py
+)
 target_link_libraries(cvat-native PRIVATE cvat_ui)
 
 if(WIN32)

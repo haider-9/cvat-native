@@ -16,6 +16,9 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QClipboard>
+#include <QBuffer>
+#include <QFile>
+#include <QProcess>
 #include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
@@ -33,6 +36,7 @@
 #include <QKeyEvent>
 #include <QKeySequenceEdit>
 #include <QPixmap>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
@@ -43,6 +47,7 @@
 #include <QPalette>
 #include <QPointer>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QSet>
 #include <QShortcut>
@@ -645,6 +650,12 @@ void JobWorkspace::setupUi()
         setStatus(QStringLiteral("Ready to draw '%1' (N/R)").arg(activeLabel->name));
     });
 
+    autoAnnotateAction_ = new QAction(this);
+    autoAnnotateAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+Y")));
+    autoAnnotateAction_->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    addAction(autoAnnotateAction_);
+    connect(autoAnnotateAction_, &QAction::triggered, this, &JobWorkspace::startDimensionLineDetection);
+
     auto* changeClassAction = makeAction(Icon::Tag, QStringLiteral("Change class"), this);
     changeClassAction->setShortcut(QKeySequence(QStringLiteral("L")));
     changeClassAction->setShortcutContext(Qt::WindowShortcut);
@@ -974,7 +985,7 @@ void JobWorkspace::setupUi()
     objectList_->setAlternatingRowColors(true);
     objectLayout->addWidget(objectList_);
     objectCountLabel_ = new QLabel(QStringLiteral("0 objects on this frame"), objectGroup);
-    objectCountLabel_->setStyleSheet(QStringLiteral("color: palette(mid); padding: 0 2px;"));
+    objectCountLabel_->setStyleSheet(QStringLiteral("color: palette(window-text); padding: 0 2px;"));
     objectCountLabel_->setToolTip(
         QStringLiteral("Objects and tags with a position on the current frame"));
     objectLayout->addWidget(objectCountLabel_);
@@ -1083,6 +1094,7 @@ void JobWorkspace::setupUi()
     connect(canvas_, &AnnotationCanvas::statusMessage, this, [this](const QString& message) {
         setStatus(message);
     });
+    connect(canvas_, &AnnotationCanvas::detectionRegionDrawn, this, &JobWorkspace::detectRegion);
     connect(canvas_, &AnnotationCanvas::shapeCreated, this, [this](const QString&) {
         scheduleAutoKey(true);
         scheduleAutoKey(false);
@@ -1259,6 +1271,8 @@ void JobWorkspace::refreshJob()
     const FrameCache::Key key{job_.id, frame, QStringLiteral("compressed")};
     media_->cache()->remove(key);
     media_->cache()->removeDisk(key);
+    displayedFrame_ = -1;
+    cancelDetection();
     setFrame(frame);
     if (!isDirty() && !saving_ && !loadingAnnotations_) {
         loadAnnotations();
@@ -1428,6 +1442,9 @@ void JobWorkspace::showGoToFrameDialog()
 void JobWorkspace::setFrame(int frame)
 {
     const int clamped = std::max(firstFrame(), std::min(lastFrame(), frame));
+    if (requestedFrame_ != clamped) {
+        cancelDetection();
+    }
     requestedFrame_ = clamped;
     model_->setCurrentFrame(clamped);
     {
@@ -1474,6 +1491,7 @@ void JobWorkspace::requestFrame(int frame)
                           true);
                 return;
             }
+            displayedFrame_ = frame;
             canvas_->setFrameImage(*result);
             setStatus(QStringLiteral("Frame %1 of %2")
                           .arg(frame - firstFrame() + 1)
@@ -2406,6 +2424,176 @@ void JobWorkspace::pasteAnnotations()
                   .arg(skipped ? QStringLiteral(", %1 skipped").arg(skipped) : QString()));
 }
 
+void JobWorkspace::cancelDetection()
+{
+    ++detectionGeneration_;
+    if (detectorProcess_) {
+        detectorProcess_->kill();
+    }
+    if (canvas_->tool() == CanvasTool::AutoAnnotate) {
+        activateTool(CanvasTool::Select);
+    }
+}
+
+void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
+{
+    const int labelId = autoAnnotationLabel_;
+    const auto* label = model_->label(labelId);
+    if (!label || !annotationsLoaded_ || displayedFrame_ != requestedFrame_ ||
+        !autoAnnotateAction_->isEnabled()) {
+        showToast(QStringLiteral("Detection is unavailable on this frame"), true, 4000);
+        return;
+    }
+
+    QByteArray png;
+    QBuffer buffer(&png);
+    QFile script(QStringLiteral(":/detect_dimensions.py"));
+    if (!buffer.open(QIODevice::WriteOnly) || !crop.save(&buffer, "PNG") ||
+        !script.open(QIODevice::ReadOnly)) {
+        showToast(QStringLiteral("Could not prepare the detection request"), true, 4000);
+        return;
+    }
+
+    const QString labelName = label->name;
+    const auto generation = detectionGeneration_;
+    auto* process = new QProcess(this);
+    detectorProcess_ = process;
+    auto* timeout = new QTimer(process);
+    timeout->setSingleShot(true);
+    autoAnnotateAction_->setEnabled(false);
+    setStatus(QStringLiteral("Detecting '%1'…").arg(labelName));
+
+    connect(timeout, &QTimer::timeout, process, [process]() { process->kill(); });
+    connect(process, &QProcess::started, process, [process, png = std::move(png)]() {
+        process->write(png);
+        process->closeWriteChannel();
+    });
+    connect(process, &QProcess::errorOccurred, this, [this, process, generation](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            detectorProcess_ = nullptr;
+            autoAnnotateAction_->setEnabled(true);
+            if (generation == detectionGeneration_) {
+                setStatus(QStringLiteral("Detection failed"), true);
+                showToast(QStringLiteral("Could not start Python. Set CVAT_NATIVE_DETECTOR_PYTHON to the detector environment."),
+                          true, 6500);
+            }
+            process->deleteLater();
+        }
+    });
+    connect(process, &QProcess::finished, this,
+            [this, process, timeout, generation, labelId, labelName, region]
+            (int code, QProcess::ExitStatus status) {
+        const bool timedOut = !timeout->isActive();
+        timeout->stop();
+        detectorProcess_ = nullptr;
+        autoAnnotateAction_->setEnabled(true);
+        process->deleteLater();
+        if (generation != detectionGeneration_) {
+            return;
+        }
+        const auto* currentLabel = model_->label(labelId);
+        if (!annotationsLoaded_ || !currentLabel || currentLabel->name != labelName) {
+            return;
+        }
+
+        if (code != 0 || status != QProcess::NormalExit) {
+            const auto details = QString::fromUtf8(process->readAllStandardError()).trimmed();
+            const auto reason = details.section(QLatin1Char('\n'), -1).left(240);
+            setStatus(QStringLiteral("Detection failed"), true);
+            showToast(timedOut ? QStringLiteral("Detection timed out")
+                               : QStringLiteral("Detection failed. %1").arg(reason),
+                      true, 6500);
+            return;
+        }
+
+        const auto output = QJsonDocument::fromJson(process->readAllStandardOutput());
+        if (!output.isArray()) {
+            showToast(QStringLiteral("The detector returned an invalid response"), true, 4000);
+            return;
+        }
+        if (output.array().isEmpty()) {
+            const auto message = QStringLiteral("No match for '%1' in the selected area").arg(labelName);
+            setStatus(message);
+            showToast(message, false, 4000);
+            return;
+        }
+
+        const QRectF cropBounds(0, 0, region.width(), region.height());
+        QVector<Shape> shapes;
+        for (const auto& value : output.array()) {
+            const auto points = value.toArray();
+            if (points.size() != 4) {
+                continue;
+            }
+            QVector<double> coordinates;
+            for (const auto& point : points) {
+                if (point.isDouble() && std::isfinite(point.toDouble())) {
+                    coordinates.push_back(point.toDouble());
+                }
+            }
+            if (coordinates.size() != 4) {
+                continue;
+            }
+            const QRectF box = QRectF(QPointF(coordinates[0], coordinates[1]),
+                                      QPointF(coordinates[2], coordinates[3])).intersected(cropBounds)
+                                  .translated(region.topLeft());
+            if (box.isEmpty()) {
+                continue;
+            }
+
+            Shape shape;
+            shape.labelId = labelId;
+            shape.type = QStringLiteral("rectangle");
+            shape.source = QStringLiteral("auto");
+            shape.points = {box.left(), box.top(), box.right(), box.bottom()};
+            shapes.push_back(std::move(shape));
+        }
+        if (shapes.isEmpty()) {
+            showToast(QStringLiteral("The detector returned no usable boxes"), true, 4000);
+            return;
+        }
+        model_->addShapes(shapes);
+        setStatus(QStringLiteral("Detected %1 × '%2'").arg(shapes.size()).arg(labelName));
+    });
+
+    auto python = qEnvironmentVariable("CVAT_NATIVE_DETECTOR_PYTHON");
+    if (python.isEmpty()) {
+#ifdef Q_OS_WIN
+        python = QStringLiteral("python");
+#else
+        python = QStringLiteral("python3");
+#endif
+    }
+    timeout->start(300000);
+    process->start(python, {QStringLiteral("-c"), QString::fromUtf8(script.readAll())});
+}
+
+void JobWorkspace::startDimensionLineDetection()
+{
+    if (!annotationsLoaded_ || displayedFrame_ != requestedFrame_) {
+        showToast(QStringLiteral("Wait for the frame and annotations to load"), true, 4000);
+        return;
+    }
+
+    static const QRegularExpression separator(QStringLiteral("[\\s_-]+"));
+    const auto label = std::find_if(labels_.cbegin(), labels_.cend(), [](const Label& entry) {
+        const QString name = QString(entry.name).remove(separator).toCaseFolded();
+        return (name == QStringLiteral("dimensionline") || name == QStringLiteral("dimensionlines")) &&
+            !entry.hasParent && (entry.type == QStringLiteral("any") || entry.type == QStringLiteral("rectangle"));
+    });
+    if (label == labels_.cend()) {
+        showToast(QStringLiteral("This job needs a Dimension Line class that supports rectangles"), true, 4000);
+        return;
+    }
+
+    autoAnnotationLabel_ = label->id;
+    labelPanel_->setActiveLabel(label->id);
+    canvas_->setActiveLabel(label->id);
+    activateTool(CanvasTool::AutoAnnotate);
+    canvas_->setFocus();
+    setStatus(QStringLiteral("Include both endpoint ticks of each dimension line (Esc to cancel)"));
+}
+
 void JobWorkspace::showNewLabelDialog()
 {
     if (labels_.isEmpty()) {
@@ -2511,7 +2699,7 @@ void JobWorkspace::showNewLabelDialog()
             selectFirstVisible();
             current = listWidget->currentItem();
         }
-        if (current) {
+        if (current && !current->isHidden()) {
             const int labelId = current->data(Qt::UserRole).toInt();
             const QString labelName = current->data(Qt::UserRole + 1).toString();
             labelPanel_->setActiveLabel(labelId);
@@ -3204,8 +3392,9 @@ void JobWorkspace::activateTool(CanvasTool tool)
         return;
     }
     if (toolGroup_) {
+        const auto displayedTool = tool == CanvasTool::AutoAnnotate ? CanvasTool::Select : tool;
         for (QAction* action : toolGroup_->actions()) {
-            if (action->data().toInt() == static_cast<int>(tool)) {
+            if (action->data().toInt() == static_cast<int>(displayedTool)) {
                 const QSignalBlocker blocker(action);
                 action->setChecked(true);
                 refreshIcon(action);
