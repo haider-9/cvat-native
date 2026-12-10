@@ -97,6 +97,9 @@ signals:
     void shapeCreated(const QString& key);
     void toolChanged(CanvasTool tool);
     void templatePlaced(const QString& key);
+    // Emitted when an annotation is double-clicked on the canvas, so the
+    // workspace can zoom to it through the same path as the object list.
+    void annotationActivated(const QString& key);
     void annotationContextMenuRequested(const QString& key, const QPoint& globalPos);
 
 protected:

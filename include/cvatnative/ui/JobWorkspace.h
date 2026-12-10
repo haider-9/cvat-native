@@ -130,6 +130,7 @@ private:
     AnnotationCanvas* canvas_ = nullptr;
     LabelPanel* labelPanel_ = nullptr;
     QListWidget* objectList_ = nullptr;
+    QLabel* objectCountLabel_ = nullptr;
     QLabel* titleLabel_ = nullptr;
     QLabel* statusLabel_ = nullptr;
     QLabel* dirtyLabel_ = nullptr;

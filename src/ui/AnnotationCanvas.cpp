@@ -1078,6 +1078,17 @@ void AnnotationCanvas::mouseDoubleClickEvent(QMouseEvent* event)
         return;
     }
     if (event->button() == Qt::LeftButton && model_ && tool_ == CanvasTool::Select) {
+        // Only focus when no other interaction owns the click. Template
+        // placement and area selection still need the double-click press.
+        if (interaction_ == Interaction::None) {
+            const QPointF scenePosition = mapToScene(event->position().toPoint());
+            if (AnnotationItem* item = annotationAt(scenePosition)) {
+                model_->selectOnly(item->key());
+                emit annotationActivated(item->key());
+                event->accept();
+                return;
+            }
+        }
         mousePressEvent(event);
         return;
     }

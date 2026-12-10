@@ -973,6 +973,11 @@ void JobWorkspace::setupUi()
     objectList_ = new QListWidget(objectGroup);
     objectList_->setAlternatingRowColors(true);
     objectLayout->addWidget(objectList_);
+    objectCountLabel_ = new QLabel(QStringLiteral("0 objects on this frame"), objectGroup);
+    objectCountLabel_->setStyleSheet(QStringLiteral("color: palette(mid); padding: 0 2px;"));
+    objectCountLabel_->setToolTip(
+        QStringLiteral("Objects and tags with a position on the current frame"));
+    objectLayout->addWidget(objectCountLabel_);
     sideLayout->addWidget(objectGroup);
     splitter_->addWidget(side);
     splitter_->setCollapsible(1, true);
@@ -1162,6 +1167,24 @@ void JobWorkspace::setupUi()
     });
     connect(objectList_, &QListWidget::itemDoubleClicked, this,
             [focusObjectItem](QListWidgetItem* item) { focusObjectItem(item); });
+    // Double-clicking a label on the canvas zooms to it exactly like
+    // double-clicking the matching row in the object list.
+    connect(canvas_, &AnnotationCanvas::annotationActivated, this,
+            [this, focusObjectItem](const QString& key) {
+        for (int row = 0; row < objectList_->count(); ++row) {
+            auto* item = objectList_->item(row);
+            if (item->data(Qt::UserRole).toString() == key) {
+                focusObjectItem(item);
+                return;
+            }
+        }
+        if (model_) {
+            model_->selectOnly(key);
+        }
+        if (canvas_->focusOnShape(key)) {
+            setStatus(QStringLiteral("Zoomed to the selected object"));
+        }
+    });
     connect(labelPanel_, &LabelPanel::labelDoubleClicked, this, [this](int labelId) {
         if (!model_) {
             return;
@@ -1464,6 +1487,8 @@ void JobWorkspace::requestFrame(int frame)
 
 void JobWorkspace::refreshObjects()
 {
+    int shapeCount = 0;
+    int tagCount = 0;
     {
         QSignalBlocker blocker(objectList_);
         objectList_->clear();
@@ -1481,6 +1506,7 @@ void JobWorkspace::refreshObjects()
                     .arg(name, shapeTypeName(visible.shape.type), kind)
                     .arg(visible.objectId));
                 item->setData(Qt::UserRole, visible.key);
+                ++shapeCount;
             }
             for (const auto& tag : model_->visibleTags()) {
                 const Label* label = model_->label(tag.labelId);
@@ -1489,8 +1515,20 @@ void JobWorkspace::refreshObjects()
                                                          : QStringLiteral("label")),
                     objectList_);
                 item->setData(Qt::UserRole, model_->keyForTag(tag));
+                ++tagCount;
             }
         }
+    }
+    if (objectCountLabel_) {
+        const auto plural = [](int count) {
+            return count == 1 ? QString() : QStringLiteral("s");
+        };
+        QString text = QStringLiteral("%1 object%2").arg(shapeCount).arg(plural(shapeCount));
+        if (tagCount > 0) {
+            text += QStringLiteral(" · %1 tag%2").arg(tagCount).arg(plural(tagCount));
+        }
+        text += QStringLiteral(" on this frame");
+        objectCountLabel_->setText(text);
     }
     updateSelectionUi();
 }
