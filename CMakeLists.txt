@@ -127,7 +127,7 @@ else()
     target_compile_options(cvat_ui PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-add_executable(cvat-native src/app/main.cpp)
+qt_add_executable(cvat-native WIN32 src/app/main.cpp)
 target_link_libraries(cvat-native PRIVATE cvat_ui)
 
 if(WIN32)
