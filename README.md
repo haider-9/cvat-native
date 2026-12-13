@@ -54,15 +54,15 @@ currently displayed.
 ## Auto Annotate
 
 Auto Annotate selects the job’s **Dimension Line** class. Drag an area that
-includes both ends of each dimension segment and the full diagonal marks. The detector adds
-one rectangle per pair of consecutive ticks on vertical or horizontal
-lines and groups the results into one undo step. It uses Pillow and NumPy locally.
+includes both ends of each dimension segment and the full endpoint marks. The detector adds
+one rectangle per pair of consecutive ticks or arrowheads, including on angled
+lines and groups the results into one undo step. It uses Pillow, NumPy and OpenCV locally.
 
 Create a Python virtual environment for the detector. On Linux:
 
 ```sh
 python3 -m venv ~/.local/share/cvat-native/detector
-~/.local/share/cvat-native/detector/bin/python -m pip install pillow numpy
+~/.local/share/cvat-native/detector/bin/python -m pip install pillow numpy opencv-python-headless
 CVAT_NATIVE_DETECTOR_PYTHON="$HOME/.local/share/cvat-native/detector/bin/python" cvat-native
 ```
 

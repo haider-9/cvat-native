@@ -2522,7 +2522,7 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
         QVector<Shape> shapes;
         for (const auto& value : output.array()) {
             const auto points = value.toArray();
-            if (points.size() != 4) {
+            if (points.size() != 4 && points.size() != 5) {
                 continue;
             }
             QVector<double> coordinates;
@@ -2531,12 +2531,15 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
                     coordinates.push_back(point.toDouble());
                 }
             }
-            if (coordinates.size() != 4) {
+            if (coordinates.size() != points.size()) {
                 continue;
             }
-            const QRectF box = QRectF(QPointF(coordinates[0], coordinates[1]),
-                                      QPointF(coordinates[2], coordinates[3])).intersected(cropBounds)
-                                  .translated(region.topLeft());
+            const double rotation = coordinates.size() == 5 ? coordinates[4] : 0.0;
+            QRectF box(QPointF(coordinates[0], coordinates[1]), QPointF(coordinates[2], coordinates[3]));
+            if (qFuzzyIsNull(rotation)) {
+                box = box.intersected(cropBounds);
+            }
+            box.translate(region.topLeft());
             if (box.isEmpty()) {
                 continue;
             }
@@ -2545,6 +2548,7 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
             shape.labelId = labelId;
             shape.type = QStringLiteral("rectangle");
             shape.source = QStringLiteral("auto");
+            shape.rotation = normalizeRotation(rotation);
             shape.points = {box.left(), box.top(), box.right(), box.bottom()};
             shapes.push_back(std::move(shape));
         }
@@ -2591,7 +2595,7 @@ void JobWorkspace::startDimensionLineDetection()
     canvas_->setActiveLabel(label->id);
     activateTool(CanvasTool::AutoAnnotate);
     canvas_->setFocus();
-    setStatus(QStringLiteral("Include both endpoint ticks of each dimension line (Esc to cancel)"));
+    setStatus(QStringLiteral("Include both endpoint marks of each dimension line (Esc to cancel)"));
 }
 
 void JobWorkspace::showNewLabelDialog()
