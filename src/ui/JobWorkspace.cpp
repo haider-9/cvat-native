@@ -18,6 +18,7 @@
 #include <QClipboard>
 #include <QBuffer>
 #include <QFile>
+#include <QFileInfo>
 #include <QProcess>
 #include <QCheckBox>
 #include <QColor>
@@ -54,6 +55,7 @@
 #include <QSize>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStandardPaths>
 #include <QSplitter>
 #include <QTimer>
 #include <QToolBar>
@@ -654,7 +656,7 @@ void JobWorkspace::setupUi()
     autoAnnotateAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+Y")));
     autoAnnotateAction_->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     addAction(autoAnnotateAction_);
-    connect(autoAnnotateAction_, &QAction::triggered, this, &JobWorkspace::startDimensionLineDetection);
+    connect(autoAnnotateAction_, &QAction::triggered, this, &JobWorkspace::chooseAutoAnnotationClass);
 
     auto* changeClassAction = makeAction(Icon::Tag, QStringLiteral("Change class"), this);
     changeClassAction->setShortcut(QKeySequence(QStringLiteral("L")));
@@ -1105,6 +1107,9 @@ void JobWorkspace::setupUi()
     connect(canvas_, &AnnotationCanvas::annotationContextMenuRequested,
             this, &JobWorkspace::showLabelContextMenu);
     connect(canvas_, &AnnotationCanvas::toolChanged, this, [this](CanvasTool tool) {
+        if (tool != CanvasTool::AutoAnnotate) {
+            resumeDetection_ = false;
+        }
         if (!toolGroup_) {
             return;
         }
@@ -2120,15 +2125,8 @@ void JobWorkspace::showHotkeyDialog()
     dialog.exec();
 }
 
-void JobWorkspace::applyLabelShortcut(int digit, LabelShortcutMode mode)
+const Label* JobWorkspace::labelForNumberShortcut(int digit, bool altBinding) const
 {
-    if (!model_) {
-        return;
-    }
-    const bool addTag = mode == LabelShortcutMode::Tag;
-    const bool altBinding = mode != LabelShortcutMode::Ctrl;
-    const QString modifier = altBinding ? QStringLiteral("Alt") : QStringLiteral("Ctrl");
-
     int labelId = altBinding ? Settings::instance().altHotkeyLabel(digit)
                              : Settings::instance().ctrlHotkeyLabel(digit);
     if (labelId < 0 || std::none_of(labels_.cbegin(), labels_.cend(),
@@ -2141,7 +2139,20 @@ void JobWorkspace::applyLabelShortcut(int digit, LabelShortcutMode mode)
     }
     const auto found = std::find_if(labels_.cbegin(), labels_.cend(),
                                     [labelId](const Label& item) { return item.id == labelId; });
-    if (found == labels_.cend()) {
+    return found == labels_.cend() ? nullptr : &*found;
+}
+
+void JobWorkspace::applyLabelShortcut(int digit, LabelShortcutMode mode)
+{
+    if (!model_) {
+        return;
+    }
+    const bool addTag = mode == LabelShortcutMode::Tag;
+    const bool altBinding = mode != LabelShortcutMode::Ctrl;
+    const QString modifier = altBinding ? QStringLiteral("Alt") : QStringLiteral("Ctrl");
+
+    const auto* found = labelForNumberShortcut(digit, altBinding);
+    if (!found) {
         setStatus(QStringLiteral("No class from this job is bound to %1+%2 — use Bind keys in the footer")
                       .arg(modifier).arg(digit), true);
         return;
@@ -2427,6 +2438,7 @@ void JobWorkspace::pasteAnnotations()
 void JobWorkspace::cancelDetection()
 {
     ++detectionGeneration_;
+    resumeDetection_ = false;
     if (detectorProcess_) {
         detectorProcess_->kill();
     }
@@ -2456,6 +2468,8 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
 
     const QString labelName = label->name;
     const auto generation = detectionGeneration_;
+    const QRectF frameBounds(canvas_->frameBounds());
+    resumeDetection_ = continuousDetection_;
     auto* process = new QProcess(this);
     detectorProcess_ = process;
     auto* timeout = new QTimer(process);
@@ -2481,7 +2495,7 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
         }
     });
     connect(process, &QProcess::finished, this,
-            [this, process, timeout, generation, labelId, labelName, region]
+            [this, process, timeout, generation, labelId, labelName, region, frameBounds]
             (int code, QProcess::ExitStatus status) {
         const bool timedOut = !timeout->isActive();
         timeout->stop();
@@ -2511,9 +2525,13 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
             showToast(QStringLiteral("The detector returned an invalid response"), true, 4000);
             return;
         }
+        if (std::exchange(resumeDetection_, false)) {
+            activateTool(CanvasTool::AutoAnnotate);
+        }
+        const bool drawAgain = canvas_->tool() == CanvasTool::AutoAnnotate;
         if (output.array().isEmpty()) {
             const auto message = QStringLiteral("No match for '%1' in the selected area").arg(labelName);
-            setStatus(message);
+            setStatus(drawAgain ? message + QStringLiteral(" · Draw another region (Esc to stop)") : message);
             showToast(message, false, 4000);
             return;
         }
@@ -2541,11 +2559,17 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
                 continue;
             }
 
+            constexpr double padding = 3;
+            const QRectF padded = box.adjusted(-padding, -padding, padding, padding).intersected(frameBounds);
+            if (padded.isEmpty()) {
+                continue;
+            }
+
             Shape shape;
             shape.labelId = labelId;
             shape.type = QStringLiteral("rectangle");
             shape.source = QStringLiteral("auto");
-            shape.points = {box.left(), box.top(), box.right(), box.bottom()};
+            shape.points = {padded.left(), padded.top(), padded.right(), padded.bottom()};
             shapes.push_back(std::move(shape));
         }
         if (shapes.isEmpty()) {
@@ -2553,45 +2577,165 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
             return;
         }
         model_->addShapes(shapes);
-        setStatus(QStringLiteral("Detected %1 × '%2'").arg(shapes.size()).arg(labelName));
+        const auto message = QStringLiteral("Detected %1 × '%2'").arg(shapes.size()).arg(labelName);
+        setStatus(drawAgain ? message + QStringLiteral(" · Draw another region (Esc to stop)") : message);
     });
 
     auto python = qEnvironmentVariable("CVAT_NATIVE_DETECTOR_PYTHON");
     if (python.isEmpty()) {
 #ifdef Q_OS_WIN
-        python = QStringLiteral("python");
+        const auto relativePath = QStringLiteral("/cvat-native/detector/Scripts/python.exe");
+        const auto fallback = QStringLiteral("python");
 #else
-        python = QStringLiteral("python3");
+        const auto relativePath = QStringLiteral("/cvat-native/detector/bin/python");
+        const auto fallback = QStringLiteral("python3");
 #endif
+        const auto dataDirectory = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+        const QFileInfo detectorPython(dataDirectory + relativePath);
+        python = !dataDirectory.isEmpty() && detectorPython.isFile() && detectorPython.isExecutable()
+            ? detectorPython.absoluteFilePath()
+            : fallback;
     }
     timeout->start(300000);
-    process->start(python, {QStringLiteral("-c"), QString::fromUtf8(script.readAll())});
+    process->start(python, {QStringLiteral("-c"), QString::fromUtf8(script.readAll()),
+                            autoAnnotationMode_});
 }
 
-void JobWorkspace::startDimensionLineDetection()
+void JobWorkspace::chooseAutoAnnotationClass()
 {
     if (!annotationsLoaded_ || displayedFrame_ != requestedFrame_) {
         showToast(QStringLiteral("Wait for the frame and annotations to load"), true, 4000);
         return;
     }
 
-    static const QRegularExpression separator(QStringLiteral("[\\s_-]+"));
-    const auto label = std::find_if(labels_.cbegin(), labels_.cend(), [](const Label& entry) {
-        const QString name = QString(entry.name).remove(separator).toCaseFolded();
-        return (name == QStringLiteral("dimensionline") || name == QStringLiteral("dimensionlines")) &&
-            !entry.hasParent && (entry.type == QStringLiteral("any") || entry.type == QStringLiteral("rectangle"));
+    struct Option {
+        QString name;
+        QString mode;
+        int digit;
+    };
+    const QList<Option> options{
+        {QStringLiteral("Circle"), QStringLiteral("circles"), 5},
+        {QStringLiteral("Dimension Line"), QStringLiteral("dimensions"), 0},
+        {QStringLiteral("Rectangle"), QStringLiteral("rectangles"), 2},
+        {QStringLiteral("Hexagon"), QStringLiteral("hexagon"), 3},
+        {QStringLiteral("Triangle"), QStringLiteral("triangle"), 9},
+        {QStringLiteral("Oval"), QStringLiteral("oval"), 1},
+        {QStringLiteral("Type 1 Callout"), QStringLiteral("type1"), 0},
+        {QStringLiteral("Type 2 Callout"), QStringLiteral("type2"), 0},
+    };
+    const auto resolveLabel = [&](const Option& selected) -> const Label* {
+        const bool circles = selected.mode == QStringLiteral("circles");
+        const bool callout = selected.mode.startsWith(QStringLiteral("type"));
+        const int digit = selected.digit;
+        const QString className = digit ? QStringLiteral("tag%1").arg(digit)
+                                        : callout ? selected.mode : QStringLiteral("dimensionline");
+        static const QRegularExpression separator(QStringLiteral("[\\s_-]+"));
+        const auto supportsRectangles = [](const Label& entry) {
+            return !entry.hasParent &&
+                (entry.type == QStringLiteral("any") || entry.type == QStringLiteral("rectangle"));
+        };
+        const auto matchLabel = [this, &supportsRectangles](const QString& className) {
+            return std::find_if(labels_.cbegin(), labels_.cend(), [&](const Label& entry) {
+                const QString name = QString(entry.name).remove(separator).toCaseFolded();
+                return supportsRectangles(entry) && (name == className || name == className + QLatin1Char('s'));
+            });
+        };
+        if (digit) {
+            const auto* bound = model_->label(Settings::instance().altHotkeyLabel(digit));
+            if (bound && supportsRectangles(*bound)) {
+                return bound;
+            }
+        }
+        auto namedLabel = matchLabel(className);
+        if (callout && namedLabel == labels_.cend()) {
+            const QRegularExpression pattern(QStringLiteral("^(?:tag|callout)?%1(?![0-9])").arg(className));
+            namedLabel = std::find_if(labels_.cbegin(), labels_.cend(), [&](const Label& entry) {
+                const QString name = QString(entry.name).remove(separator).toCaseFolded();
+                return supportsRectangles(entry) && pattern.match(name).hasMatch();
+            });
+        }
+        const Label* label = namedLabel != labels_.cend() ? &*namedLabel : nullptr;
+        if (digit && !label) {
+            const auto* bound = labelForNumberShortcut(digit, true);
+            if (bound && supportsRectangles(*bound)) {
+                label = bound;
+            }
+        }
+        if (circles && !label) {
+            auto fallback = matchLabel(QStringLiteral("circle"));
+            if (fallback == labels_.cend()) {
+                fallback = matchLabel(QStringLiteral("cricle"));
+            }
+            label = fallback != labels_.cend() ? &*fallback : nullptr;
+        }
+        return label;
+    };
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Auto Annotate"));
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* classLabel = new QLabel(QStringLiteral("Class"), &dialog);
+    auto* classSelector = new QComboBox(&dialog);
+    classLabel->setBuddy(classSelector);
+    for (const auto& option : options) {
+        classSelector->addItem(option.name);
+    }
+    const auto previous = std::find_if(options.cbegin(), options.cend(), [this](const Option& option) {
+        return option.mode == autoAnnotationMode_;
     });
-    if (label == labels_.cend()) {
-        showToast(QStringLiteral("This job needs a Dimension Line class that supports rectangles"), true, 4000);
+    if (previous != options.cend()) {
+        classSelector->setCurrentIndex(int(previous - options.cbegin()));
+    }
+    auto* destination = new QLabel(&dialog);
+    destination->setTextFormat(Qt::PlainText);
+    const auto updateDestination = [&](int index) {
+        const auto& selected = options.at(index);
+        const auto* label = resolveLabel(selected);
+        const auto binding = selected.digit
+            ? QStringLiteral("Tag %1").arg(selected.digit) : selected.name;
+        destination->setText(label
+            ? QStringLiteral("%1 → %2").arg(binding, label->name)
+            : QStringLiteral("%1 · No compatible CVAT label").arg(binding));
+    };
+    connect(classSelector, &QComboBox::currentIndexChanged, &dialog, updateDestination);
+    updateDestination(classSelector->currentIndex());
+    auto* continuous = new QCheckBox(QStringLiteral("Keep drawing after detection"), &dialog);
+    continuous->setChecked(continuousDetection_);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Draw Region"));
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(classLabel);
+    layout->addWidget(classSelector);
+    layout->addWidget(continuous);
+    layout->addWidget(destination);
+    layout->addWidget(buttons);
+    if (dialog.exec() != QDialog::Accepted) {
         return;
     }
 
+    const auto& selected = options.at(classSelector->currentIndex());
+    const int digit = selected.digit;
+    const bool callout = selected.mode.startsWith(QStringLiteral("type"));
+    const auto* label = resolveLabel(selected);
+    if (!label) {
+        const auto message = digit
+            ? QStringLiteral("Bind Tag %1 to a Rectangle or Any label in Bind keys").arg(digit)
+            : QStringLiteral("This job needs a %1 label with type Rectangle or Any").arg(selected.name);
+        showToast(message, true, 5000);
+        return;
+    }
+
+    autoAnnotationMode_ = selected.mode;
+    continuousDetection_ = continuous->isChecked();
     autoAnnotationLabel_ = label->id;
     labelPanel_->setActiveLabel(label->id);
     canvas_->setActiveLabel(label->id);
     activateTool(CanvasTool::AutoAnnotate);
     canvas_->setFocus();
-    setStatus(QStringLiteral("Include both endpoint ticks of each dimension line (Esc to cancel)"));
+    setStatus((digit || callout) ? QStringLiteral("Include the full %1 outline in the selection (Esc to cancel)")
+                          .arg(selected.name.toLower())
+                    : QStringLiteral("Include both endpoint ticks of each dimension line (Esc to cancel)"));
 }
 
 void JobWorkspace::showNewLabelDialog()
@@ -3388,6 +3532,9 @@ void JobWorkspace::setTool(int tool)
 
 void JobWorkspace::activateTool(CanvasTool tool)
 {
+    if (tool != CanvasTool::AutoAnnotate) {
+        resumeDetection_ = false;
+    }
     if (!canvas_) {
         return;
     }

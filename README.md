@@ -53,23 +53,34 @@ currently displayed.
 
 ## Auto Annotate
 
-Auto Annotate selects the job’s **Dimension Line** class. Drag an area that
-includes both ends of each dimension segment and the full diagonal marks. The detector adds
-one rectangle per pair of consecutive ticks on vertical or horizontal
-lines and groups the results into one undo step. It uses Pillow and NumPy locally.
+Auto Annotate offers **Circle**, **Dimension Line**, **Rectangle**,
+**Hexagon**, **Triangle**, **Oval**, **Type 1 Callout**, and **Type 2 Callout**.
+Drag an area around the complete shapes. Circle uses Tag 5, and Rectangle
+uses Tag 2 for closed rectangular borders, including divided boxes. Hexagon uses Tag 3, Triangle uses Tag 9, and Oval uses Tag 1.
+Dimension Line adds one box per pair of consecutive ticks on a
+vertical or horizontal line. Callouts use their Type 1 or Type 2 label.
+Type 1 boxes include the filled pointer, and Type 2 boxes enclose the divided
+circle. The dialog shows the resolved CVAT label for the selected detector.
+Each detected box grows by 3 image pixels on each side, up to the
+image boundary. Check **Keep drawing after detection** to reuse the selected
+class for another region, and press Esc to stop. Each region is one undo step.
+Detection uses Pillow and NumPy locally.
 
 Create a Python virtual environment for the detector. On Linux:
 
 ```sh
 python3 -m venv ~/.local/share/cvat-native/detector
 ~/.local/share/cvat-native/detector/bin/python -m pip install pillow numpy
-CVAT_NATIVE_DETECTOR_PYTHON="$HOME/.local/share/cvat-native/detector/bin/python" cvat-native
 ```
+
+CVAT Native automatically uses the detector environment under its standard
+user data directory. Set `CVAT_NATIVE_DETECTOR_PYTHON` to use a different
+interpreter.
 
 On Windows, use `py -3 -m venv detector`, install the same packages using
 `detector\Scripts\python.exe`, and set `CVAT_NATIVE_DETECTOR_PYTHON` to
-that executable's full path before starting CVAT Native. If the variable is
-unset, the app uses `python3` on Linux or `python` on Windows.
+that executable's full path before starting CVAT Native. The fallback is
+`python3` on Linux or `python` on Windows.
 
 ## Current status
 

@@ -54,6 +54,7 @@ public:
 
     void setModel(AnnotationModel* model);
     void setFrameImage(const QImage& image);
+    QRect frameBounds() const { return frame_.rect(); }
     void setTool(CanvasTool tool);
     [[nodiscard]] CanvasTool tool() const { return tool_; }
     void setActiveLabel(int labelId);

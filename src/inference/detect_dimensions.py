@@ -97,6 +97,339 @@ def detect_dimensions(image):
     return sorted(boxes, key=lambda box: (box[1], box[0]))
 
 
+def connected_regions(mask):
+    """Group horizontal runs that overlap on consecutive rows."""
+    spans = list(runs(mask.T))
+    parents = list(range(len(spans)))
+
+    def root(index):
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    previous = 0
+    for index, (row, left, right) in enumerate(spans):
+        while previous < index:
+            other_row, _, other_right = spans[previous]
+            if other_row == row or (other_row == row - 1 and other_right > left):
+                break
+            previous += 1
+        for neighbor in range(previous, index):
+            other_row, other_left, _ = spans[neighbor]
+            if other_row == row or other_left >= right:
+                break
+            parents[root(neighbor)] = root(index)
+
+    regions = {}
+    for index, span in enumerate(spans):
+        regions.setdefault(root(index), []).append(span)
+    return regions.values()
+
+
+def detect_circles(image):
+    ink = drawing_ink(image)
+    height, width = ink.shape
+    boxes = []
+    for outlined in (True, False):
+        for region in connected_regions(~ink if outlined else ink):
+            spans = np.asarray(region)
+            rows, left, right = spans.T
+            x1, x2 = int(left.min()), int(right.max())
+            y1, y2 = int(rows.min()), int(rows.max()) + 1
+            w, h = x2 - x1, y2 - y1
+            if min(w, h) < 12 or min(w, h) < 0.87 * max(w, h):
+                continue
+            if x1 == 0 or y1 == 0 or x2 == width or y2 == height:
+                continue
+            # Use the outer span of each row so numbers printed inside a
+            # circle do not become part of its boundary.
+            row_left = np.full(h, width)
+            row_right = np.zeros(h, dtype=int)
+            np.minimum.at(row_left, rows - y1, left)
+            np.maximum.at(row_right, rows - y1, right)
+            area = (row_right - row_left).sum() if outlined else (right - left).sum()
+            if not 0.68 <= area / (w * h) <= 0.86:
+                continue
+
+            x, y = (x1 + x2 - 1) / 2, (y1 + y2 - 1) / 2
+            boundary_x = np.concatenate((row_left, row_right - 1))
+            boundary_y = np.tile(np.arange(y1, y2), 2)
+            radii = np.hypot(boundary_x - x, boundary_y - y)
+            radius = (w + h) / 4
+            if np.percentile(np.abs(radii - radius), 90) > max(1.6, 0.08 * radius):
+                continue
+
+            if outlined:
+                # Extend the interior bounds through the stroke at each axis.
+                cx, cy = int(round(x)), int(round(y))
+                limit = max(2, round(radius * 0.25))
+                for _ in range(limit):
+                    if x1 > 0 and ink[cy, x1 - 1]:
+                        x1 -= 1
+                    if x2 < width and ink[cy, x2]:
+                        x2 += 1
+                    if y1 > 0 and ink[y1 - 1, cx]:
+                        y1 -= 1
+                    if y2 < height and ink[y2, cx]:
+                        y2 += 1
+            if x1 > 0 and y1 > 0 and x2 < width and y2 < height:
+                boxes.append([x1, y1, x2, y2])
+    return sorted(boxes, key=lambda box: (box[1], box[0]))
+
+
+def join_rectangle_cells(boxes, ink):
+    """Join side-by-side cells whose expanded boxes share a printed divider."""
+    labels = []
+    for left, top, right, bottom in sorted(boxes):
+        for box in reversed(labels):
+            _, prev_top, prev_right, prev_bottom = box
+            overlap = prev_right - left
+            if not (0 < overlap <= max(2, (bottom - top) // 4) and right > prev_right):
+                continue
+            if abs(top - prev_top) > 1 or abs(bottom - prev_bottom) > 1:
+                continue
+
+            # Both outer borders must cross the divider, including the
+            # pixels directly on each side of the seam.
+            seam = ink[top:bottom, left - 1:prev_right + 1]
+            if not seam[:2].any(axis=0).all() or not seam[-2:].any(axis=0).all():
+                continue
+            box[1:] = [min(top, prev_top), right, max(bottom, prev_bottom)]
+            break
+        else:
+            labels.append([left, top, right, bottom])
+    return sorted(labels, key=lambda box: (box[1], box[0]))
+
+
+def detect_rectangles(image):
+    ink = drawing_ink(image)
+    height, width = ink.shape
+    boxes = []
+    for region in connected_regions(~ink):
+        rows, left, right = np.asarray(region).T
+        x1, x2 = int(left.min()), int(right.max())
+        y1, y2 = int(rows.min()), int(rows.max()) + 1
+        w, h = x2 - x1, y2 - y1
+        if min(w, h) < 8 or not 0.125 <= w / h <= 8:
+            continue
+        if x1 == 0 or y1 == 0 or x2 == width or y2 == height:
+            continue
+
+        row_left = np.full(h, width)
+        row_right = np.zeros(h, dtype=int)
+        np.minimum.at(row_left, rows - y1, left)
+        np.maximum.at(row_right, rows - y1, right)
+        if (row_right - row_left).sum() < 0.93 * w * h:
+            continue
+
+        # Check all four edges and include the thickness of the border.
+        ys = slice(y1 + h // 5, y2 - h // 5)
+        xs = slice(x1 + w // 5, x2 - w // 5)
+        if min(ink[ys, x1 - 1].mean(), ink[ys, x2].mean(),
+               ink[y1 - 1, xs].mean(), ink[y2, xs].mean()) < 0.6:
+            continue
+        for _ in range(max(2, h // 5)):
+            if x1 > 0 and ink[ys, x1 - 1].mean() >= 0.6:
+                x1 -= 1
+            if x2 < width and ink[ys, x2].mean() >= 0.6:
+                x2 += 1
+            if y1 > 0 and ink[y1 - 1, xs].mean() >= 0.6:
+                y1 -= 1
+            if y2 < height and ink[y2, xs].mean() >= 0.6:
+                y2 += 1
+        if x1 > 0 and y1 > 0 and x2 < width and y2 < height:
+            boxes.append([x1, y1, x2, y2])
+    return join_rectangle_cells(boxes, ink)
+
+
+def outline_hull(region):
+    """Convex hull of the outer run endpoints, ignoring holes from lettering."""
+    points = sorted({(int(column), int(row)) for row, left, right in region
+                     for column in (left, right - 1)})
+
+    def half(sequence):
+        hull = []
+        for x, y in sequence:
+            while len(hull) >= 2:
+                ax, ay = hull[-2]
+                bx, by = hull[-1]
+                if (bx - ax) * (y - ay) > (by - ay) * (x - ax):
+                    break
+                hull.pop()
+            hull.append((x, y))
+        return hull
+
+    return np.asarray(half(points)[:-1] + half(reversed(points))[:-1], dtype=float)
+
+
+def polygon_vertices(hull, tolerance):
+    vertices = hull.copy()
+    while len(vertices) > 3:
+        start = np.roll(vertices, 1, axis=0)
+        end = np.roll(vertices, -1, axis=0)
+        chord = end - start
+        offset = vertices - start
+        errors = np.abs(chord[:, 0] * offset[:, 1] - chord[:, 1] * offset[:, 0])
+        errors /= np.linalg.norm(chord, axis=1)
+        index = int(errors.argmin())
+        if errors[index] > tolerance:
+            break
+        vertices = np.delete(vertices, index, axis=0)
+    return vertices
+
+
+def is_oval(hull):
+    # Align to the longest and shortest axes and compare against both
+    # common drafting shapes: an ellipse and a rounded-end capsule.
+    _, _, axes = np.linalg.svd(hull - hull.mean(axis=0), full_matrices=False)
+    points = hull @ axes.T
+    low, high = points.min(axis=0), points.max(axis=0)
+    x, y = ((points - (low + high) / 2).T)
+    long, short = (high - low) / 2
+    if short <= 0 or not 1.75 <= long / short <= 5:
+        return False
+
+    ellipse_error = np.abs(np.hypot(x / long, y / short) - 1)
+    capsule_error = np.abs(np.hypot(np.maximum(np.abs(x) - (long - short), 0), y) / short - 1)
+    return min(ellipse_error.max(), capsule_error.max()) <= 0.14
+
+
+def detect_outlined_symbols(image, kind):
+    ink = drawing_ink(image)
+    height, width = ink.shape
+    boxes = []
+    for region in connected_regions(~ink):
+        rows, left, right = np.asarray(region).T
+        x1, x2 = int(left.min()), int(right.max())
+        y1, y2 = int(rows.min()), int(rows.max()) + 1
+        w, h = x2 - x1, y2 - y1
+        if min(w, h) < 16 or not (0 < x1 < x2 < width and 0 < y1 < y2 < height):
+            continue
+
+        hull = outline_hull(region)
+        if len(hull) < 3:
+            continue
+        center = ink[y1 + h // 3:y2 - h // 3, x1 + w // 3:x2 - w // 3]
+        if np.count_nonzero(center) < max(3, 0.04 * center.size):
+            continue
+        if kind == "oval":
+            if not is_oval(hull):
+                continue
+        else:
+            vertices = polygon_vertices(hull, max(1.25, 0.035 * min(w, h)))
+            sides = np.linalg.norm(vertices - np.roll(vertices, 1, axis=0), axis=1)
+            if len(vertices) != (3 if kind == "triangle" else 6) or sides.min() < 0.30 * sides.max():
+                continue
+
+        # Include the outline beyond the measured enclosed region.
+        padding = max(1, round(0.045 * min(w, h)))
+        boxes.append([max(0, x1 - padding), max(0, y1 - padding),
+                      min(width, x2 + padding), min(height, y2 + padding)])
+    return sorted(boxes, key=lambda box: (box[1], box[0]))
+
+
+def callout_regions(ink):
+    height, width = ink.shape
+    halves = []
+    for region in connected_regions(~ink):
+        rows, starts, ends = np.asarray(region).T
+        left, right = int(starts.min()), int(ends.max())
+        top, bottom = int(rows.min()), int(rows.max()) + 1
+        w, h = right - left, bottom - top
+        if w < 18 or not (0 < left < right < width and 0 < top < bottom < height):
+            continue
+        if 0.85 <= h / w <= 1.15:
+            yield region
+        elif 0.37 <= h / w <= 0.63:
+            halves.append((left, top, right, bottom, region))
+
+    for left, top, right, bottom, upper in halves:
+        w = right - left
+        for next_left, next_top, next_right, _, lower in halves:
+            if not 0 <= next_top - bottom <= max(2, w * 0.09):
+                continue
+            if max(abs(next_left - left), abs(next_right - right)) <= max(2, w * 0.07):
+                yield upper + lower
+
+
+def detect_callouts(image, with_pointer):
+    ink = drawing_ink(image)
+    gray = np.asarray(image.convert("L"), dtype=np.float32)
+    height, width = ink.shape
+    boxes = set()
+    for region in callout_regions(ink):
+        hull = outline_hull(region)
+        if len(hull) < 6:
+            continue
+        left, top = hull.min(axis=0)
+        right, bottom = hull.max(axis=0)
+        cx, cy = (left + right) / 2, (top + bottom) / 2
+        rx, ry = (right - left) / 2, (bottom - top) / 2
+        if not 0.88 <= rx / ry <= 1.12:
+            continue
+        radius = (rx + ry) / 2
+        distances = np.hypot(hull[:, 0] - cx, hull[:, 1] - cy)
+        if np.max(np.abs(distances - radius)) > max(1.8, radius * 0.12):
+            continue
+
+        # Check for a horizontal line through the middle even if it was
+        # too faint to split the enclosed region at the ink threshold.
+        x1, x2 = round(cx - rx * 0.86), round(cx + rx * 0.86)
+        band = max(1, round(ry * 0.1))
+        middle = round(cy)
+        strip = gray[middle - 2 * band:middle + 2 * band + 1, x1:x2]
+        reference = np.percentile(strip, 80, axis=0)
+        divider = (reference - strip[band:3 * band + 1] >= 5).mean(axis=1).max()
+        if divider < 0.72:
+            continue
+
+        # The pointer is a filled wedge on both sides of one axis,
+        # outside the rim but within a circumscribed triangle.
+        y, x = np.mgrid[max(0, round(cy - 1.6 * radius)):min(height, round(cy + 1.6 * radius + 1)),
+                        max(0, round(cx - 1.6 * radius)):min(width, round(cx + 1.6 * radius + 1))]
+        dx, dy = (x - cx) / radius, (y - cy) / radius
+        patch = ink[y, x]
+        outside = np.hypot(dx, dy) >= 1.09
+        scores = []
+        for forward, across in ((dx, dy), (-dx, dy), (dy, dx), (-dy, dx)):
+            wing = outside & (forward >= 0.04) & (forward + np.abs(across) <= 1.38)
+            scores.append(min(patch[wing & (across > 0)].mean() if (wing & (across > 0)).any() else 0,
+                              patch[wing & (across < 0)].mean() if (wing & (across < 0)).any() else 0))
+        direction = int(np.argmax(scores))
+        has_pointer = scores[direction] >= 0.68
+        if has_pointer != with_pointer:
+            continue
+
+        pad = max(1, radius * 0.055)
+        x1, y1, x2, y2 = left - pad, top - pad, right + pad + 1, bottom + pad + 1
+        if with_pointer:
+            extent = radius * 1.49
+            if direction < 2:
+                y1, y2 = cy - extent, cy + extent + 1
+                if direction == 0:
+                    x2 = cx + extent + 1
+                else:
+                    x1 = cx - extent
+            else:
+                x1, x2 = cx - extent, cx + extent + 1
+                if direction == 2:
+                    y2 = cy + extent + 1
+                else:
+                    y1 = cy - extent
+        box = (max(0, round(x1)), max(0, round(y1)), min(width, round(x2)), min(height, round(y2)))
+        boxes.add(box)
+    return sorted(boxes, key=lambda box: (box[1], box[0]))
+
+
 if __name__ == "__main__":
     image = Image.open(io.BytesIO(sys.stdin.buffer.read()))
-    print(json.dumps(detect_dimensions(image)))
+    kind = sys.argv[1] if len(sys.argv) > 1 else ""
+    if kind in ("hexagon", "triangle", "oval"):
+        boxes = detect_outlined_symbols(image, kind)
+    elif kind in ("type1", "type2"):
+        boxes = detect_callouts(image, with_pointer=(kind == "type1"))
+    else:
+        detectors = {"circles": detect_circles, "rectangles": detect_rectangles}
+        boxes = detectors.get(kind, detect_dimensions)(image)
+    print(json.dumps(boxes))

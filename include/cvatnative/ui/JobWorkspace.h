@@ -97,6 +97,7 @@ private:
     void copyAnnotations();
     void pasteAnnotations();
     enum class LabelShortcutMode { Ctrl, Alt, Tag };
+    const Label* labelForNumberShortcut(int digit, bool altBinding) const;
     void applyLabelShortcut(int digit, LabelShortcutMode mode);
     void scheduleAutoKey(bool draw);
     void dispatchAutoKey(Qt::Key key);
@@ -104,7 +105,7 @@ private:
     void showGuideDialog();
     void updateFrameNav();
     void showNewLabelDialog();
-    void startDimensionLineDetection();
+    void chooseAutoAnnotationClass();
     void detectRegion(const QImage& crop, const QRect& region);
     void cancelDetection();
     void showLabelContextMenu(const QString& key, const QPoint& globalPos);
@@ -189,6 +190,9 @@ private:
     int displayedFrame_ = -1;
     quint64 detectionGeneration_ = 0;
     int autoAnnotationLabel_ = 0;
+    QString autoAnnotationMode_;
+    bool continuousDetection_ = false;
+    bool resumeDetection_ = false;
     QAction* autoAnnotateAction_ = nullptr;
     QProcess* detectorProcess_ = nullptr;
     int frameCount_ = 1;
