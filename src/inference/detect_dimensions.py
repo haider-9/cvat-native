@@ -100,7 +100,7 @@ def filled_arrows(ink, x, start, end, width):
             crossings = [(int(lo + first), int(lo + last)) for _, first, last in runs(crossing[:, None])]
             if crossings:
                 first, last = min(crossings, key=lambda run: abs((run[0] + run[1]) / 2 - baseline))
-                tip = (first + last) // 2
+                tip = (first + last - 1) // 2
             else:
                 tip = baseline
         else:
@@ -123,7 +123,7 @@ def witness_lines(ink, x, start, end, width):
             groups[-1] = (groups[-1][0], last)
         else:
             groups.append((first, last))
-    return [(first + last) // 2 for first, last in groups]
+    return [(first + last - 1) // 2 for first, last in groups]
 
 
 def tick_padding(ink, x, tick, width):
@@ -182,6 +182,10 @@ def vertical_segments(ink):
         accepted.append((left, start, right, end))
         arrows = filled_arrows(ink, center, int(start), int(end), int(width))
         witnesses = witness_lines(ink, center, int(start), int(end), int(width))
+        if witnesses:
+            arrows = [(nearest if abs(nearest - tip) <= max(12, 4 * width) else tip, direction)
+                      for tip, direction in arrows
+                      for nearest in [min(witnesses, key=lambda point: abs(point - tip))]]
         pairs = []
         for tip, direction in arrows:
             if direction == 1:
@@ -200,6 +204,7 @@ def vertical_segments(ink):
                 points = [witnesses[0], *inner, witnesses[-1]]
                 pairs = list(zip(points, points[1:]))
                 paired_witnesses = True
+        arrow_pairs = bool(pairs)
         if pairs:
             end_padding = max(2, width)
         else:
@@ -224,8 +229,10 @@ def vertical_segments(ink):
                 surroundings = ink[first:last, max(0, center - half):min(ink.shape[1], center + half + 1)]
                 if surroundings.mean() > (0.2 if supported else 0.14):
                     continue
-                boxes.append([int(center - padding), int(first - end_padding),
-                              int(center + padding + 1), int(last + end_padding + 1)])
+                start_padding = 0 if arrow_pairs and any(other_last == first for _, other_last in pairs) else end_padding
+                finish_padding = 0 if arrow_pairs and any(other_first == last for other_first, _ in pairs) else end_padding
+                boxes.append([int(center - padding), int(first - start_padding),
+                              int(center + padding + 1), int(last + finish_padding)])
     return boxes
 
 

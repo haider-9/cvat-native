@@ -99,6 +99,35 @@ class DimensionDetectorTests(unittest.TestCase):
         for box, ends in zip(boxes, ((50, 500), (500, 950))):
             self.assertLessEqual(abs(box[0] - ends[0]), 10, boxes)
             self.assertLessEqual(abs(box[2] - ends[1]), 10, boxes)
+        self.assertEqual(boxes[0][2], boxes[1][0], boxes)
+        self.assertLessEqual(abs(boxes[0][2] - 500), 1, boxes)
+
+    def test_vertical_filled_arrows_meet_at_shared_tip(self):
+        image = Image.new("RGB", (140, 1100), "white")
+        draw = ImageDraw.Draw(image)
+        draw.line((70, 50, 70, 1050), fill="black", width=5)
+        for tip, direction in ((50, 1), (500, -1), (500, 1), (950, -1)):
+            draw.polygon([(70, tip), (55, tip + direction * 100),
+                          (85, tip + direction * 100)], fill="black")
+            draw.line((25, tip, 115, tip), fill="black", width=5)
+        boxes = detect_dimensions(image)
+        self.assertEqual(len(boxes), 2, boxes)
+        self.assertEqual(boxes[0][3], boxes[1][1], boxes)
+        self.assertLessEqual(abs(boxes[0][3] - 500), 1, boxes)
+
+    def test_misaligned_arrow_tips_snap_to_shared_crossing(self):
+        image = Image.new("RGB", (1100, 140), "white")
+        draw = ImageDraw.Draw(image)
+        draw.line((50, 70, 950, 70), fill="black", width=2)
+        for tip, direction in ((50, 1), (496, -1), (504, 1), (950, -1)):
+            draw.polygon([(tip, 70), (tip + direction * 75, 60),
+                          (tip + direction * 75, 80)], fill="black")
+        for crossing in (50, 500, 950):
+            draw.line((crossing, 25, crossing, 115), fill="black", width=2)
+        boxes = vertical_segments(drawing_ink(image).T)
+        self.assertEqual(len(boxes), 2, boxes)
+        self.assertEqual(boxes[0][3], boxes[1][1], boxes)
+        self.assertLessEqual(abs(boxes[0][3] - 500), 1, boxes)
 
     def test_angled_shaft_with_small_gap_still_connects_arrows(self):
         image = Image.new("RGB", (1000, 450), "white")
