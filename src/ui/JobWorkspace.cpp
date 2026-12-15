@@ -985,6 +985,8 @@ void JobWorkspace::setupUi()
     auto* objectLayout = new QVBoxLayout(objectGroup);
     objectList_ = new QListWidget(objectGroup);
     objectList_->setAlternatingRowColors(true);
+    canvas_->installEventFilter(this);
+    canvas_->viewport()->installEventFilter(this);
     objectLayout->addWidget(objectList_);
     objectCountLabel_ = new QLabel(QStringLiteral("0 objects on this frame"), objectGroup);
     objectCountLabel_->setStyleSheet(QStringLiteral("color: palette(window-text); padding: 0 2px;"));
@@ -3514,6 +3516,28 @@ void JobWorkspace::showToast(const QString& message, bool isError, int durationM
         toast_ = new ToastWidget(this);
     }
     toast_->showToast(message, isError, durationMs);
+}
+
+bool JobWorkspace::eventFilter(QObject* watched, QEvent* event)
+{
+    if (canvas_ && (watched == canvas_ || watched == canvas_->viewport()) &&
+        event->type() == QEvent::KeyPress && canvas_->tool() == CanvasTool::Select &&
+        !canvas_->isPlacingTemplate()) {
+        const auto* key = static_cast<QKeyEvent*>(event);
+        const bool browse = key->key() == Qt::Key_Up || key->key() == Qt::Key_Down;
+        const auto* current = objectList_->currentItem();
+        if (browse && key->modifiers() == Qt::NoModifier && current &&
+            model_->selection().contains(current->data(Qt::UserRole).toString())) {
+            sidebarToggle_->setChecked(true);
+            const int direction = key->key() == Qt::Key_Up ? -1 : 1;
+            const int row = std::clamp(objectList_->currentRow() + direction, 0, objectList_->count() - 1);
+            objectList_->setFocus(Qt::OtherFocusReason);
+            objectList_->setCurrentRow(row);
+            objectList_->scrollToItem(objectList_->currentItem());
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void JobWorkspace::resizeEvent(QResizeEvent* event)
