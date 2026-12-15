@@ -64,7 +64,12 @@ circle. The dialog shows the resolved CVAT label for the selected detector.
 Each detected box grows by 3 image pixels on each side, up to the
 image boundary. Check **Keep drawing after detection** to reuse the selected
 class for another region, and press Esc to stop. Each region is one undo step.
-Detection uses Pillow and NumPy locally.
+Detection uses Pillow and NumPy locally. **Text** uses Tag 4 and looks for
+bold headings above rectangles. Include the full heading and the rectangle
+below it. **Dimension Text** uses the Dimension Text class and looks for a
+measurement above a horizontal line or beside a vertical line. Include the
+measurement and its line. Dimension Text also requires Tesseract OCR on
+PATH with the English language data installed.
 
 Create a Python virtual environment for the detector. On Linux:
 

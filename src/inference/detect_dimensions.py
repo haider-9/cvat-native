@@ -2,10 +2,13 @@
 
 import io
 import json
+import re
+import shutil
+import subprocess
 import sys
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 
 def runs(mask):
@@ -422,6 +425,110 @@ def detect_callouts(image, with_pointer):
     return sorted(boxes, key=lambda box: (box[1], box[0]))
 
 
+def text_components(ink):
+    boxes = []
+    for runs_ in connected_regions(ink):
+        rows, left, right = np.asarray(runs_).T
+        x1, x2 = int(left.min()), int(right.max())
+        y1, y2 = int(rows.min()), int(rows.max()) + 1
+        w, h = x2 - x1, y2 - y1
+        if 2 <= w <= 2 * h and h >= 3:
+            boxes.append((x1, y1, x2, y2))
+    return boxes
+
+
+def text_lines(components, gap=0.8):
+    groups = []
+    for box in sorted(components):
+        x1, y1, x2, y2 = box
+        h = y2 - y1
+        match = next((group for group in groups
+                      if 0.62 <= h / (group[3] - group[1]) <= 1.6
+                      and abs(y2 - group[3]) <= max(2, (group[3] - group[1]) * 0.20)
+                      and min(y2, group[3]) - max(y1, group[1]) >= h * 0.55
+                      and max(group[0] - x2, x1 - group[2]) <= max(h, group[3] - group[1]) * gap), None)
+        if match is None:
+            groups.append(list(box))
+        else:
+            match[:] = [min(x1, match[0]), min(y1, match[1]), max(x2, match[2]), max(y2, match[3])]
+    return groups
+
+
+def detect_headings(image):
+    ink = drawing_ink(image)
+    components = text_components(ink)
+    results = []
+    for left, top, right, bottom in detect_rectangles(image):
+        width, height = right - left, bottom - top
+        center = (left + right) / 2
+        candidates = [box for box in components if
+                      center - width * 1.25 < box[0] < box[2] < center + width * 1.25
+                      and top - height * 3 <= box[1] < box[3] < top
+                      and height * 0.24 <= box[3] - box[1] <= height]
+        lines = [line for line in text_lines(candidates)
+                 if abs((line[0] + line[2]) / 2 - center) < width * 0.30
+                 and ink[line[1]:line[3], line[0]:line[2]].mean() >= 0.19]
+        edge = top
+        bottom_line = None
+        for line in sorted(lines, key=lambda box: box[3], reverse=True):
+            if line[3] >= edge or edge - line[3] > height * 0.65:
+                continue
+            if bottom_line is None:
+                bottom_line = line.copy()
+            else:
+                bottom_line[:3] = [min(bottom_line[0], line[0]), line[1], max(bottom_line[2], line[2])]
+            edge = line[1]
+        if bottom_line:
+            results.append(bottom_line)
+    return results
+
+
+def dimension_text_rows(image, tesseract):
+    ink = drawing_ink(image)
+    gray = image.convert("L")
+    pixels = np.asarray(gray)
+    shaft_ink = pixels < min(175, np.percentile(pixels, 75) * 0.85)
+    components = text_components(ink)
+    results = []
+    # Seed groups with glyph-height components, then include small
+    # punctuation above and between their baselines.
+    for x1, y1, x2, y2 in text_lines([c for c in components if c[3] - c[1] >= 9], gap=1.35):
+        h, w = y2 - y1, x2 - x1
+        if w < 0.55 * h or x1 == 0 or y1 == 0 or x2 == ink.shape[1] or y2 == ink.shape[0]:
+            continue
+        below = shaft_ink[y2 + 1:y2 + max(4, round(h * 0.7)), max(0, x1 - h // 2):x2 + h // 2]
+        if not below.size or below.mean(axis=1).max() < 0.70:
+            continue
+
+        for a, b, c, d in components:
+            if d - b < h * 0.65 and y1 - 2 <= b <= d <= y2 + 1 and x1 - h * 0.3 <= a < c <= x2 + h * 0.5:
+                x1, x2 = min(x1, a), max(x2, c)
+        crop = gray.crop((x1, y1, x2, y2))
+        crop = crop.resize((crop.width * 3, crop.height * 3))
+        png = io.BytesIO()
+        ImageOps.expand(crop, border=12, fill=255).save(png, format="PNG")
+        response = subprocess.run([tesseract, "stdin", "stdout", "--psm", "7", "-l", "eng",
+                                   "-c", "tessedit_char_whitelist=0123456789'\".,-/ "],
+                                  input=png.getvalue(), capture_output=True, check=True, timeout=10)
+        text = response.stdout.decode().strip().replace("’", "'").replace("″", '"').replace("′", "'")
+        if len(text) == 1 and w >= 0.9 * h:
+            continue
+        if re.fullmatch(r"[0-9][0-9\s.'\"/,-]*", text):
+            results.append([x1, y1, x2, y2])
+    return results
+
+
+def detect_dimension_text(image):
+    tesseract = shutil.which("tesseract")
+    if tesseract is None:
+        raise SystemExit("Dimension Text requires Tesseract OCR with English language data.")
+    boxes = dimension_text_rows(image, tesseract)
+    vertical = image.transpose(Image.Transpose.ROTATE_270)
+    boxes.extend([top, image.height - right, bottom, image.height - left]
+                 for left, top, right, bottom in dimension_text_rows(vertical, tesseract))
+    return sorted(boxes, key=lambda box: (box[1], box[0]))
+
+
 if __name__ == "__main__":
     image = Image.open(io.BytesIO(sys.stdin.buffer.read()))
     kind = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -430,6 +537,7 @@ if __name__ == "__main__":
     elif kind in ("type1", "type2"):
         boxes = detect_callouts(image, with_pointer=(kind == "type1"))
     else:
-        detectors = {"circles": detect_circles, "rectangles": detect_rectangles}
+        detectors = {"circles": detect_circles, "rectangles": detect_rectangles,
+                     "headings": detect_headings, "dimension-text": detect_dimension_text}
         boxes = detectors.get(kind, detect_dimensions)(image)
     print(json.dumps(boxes))

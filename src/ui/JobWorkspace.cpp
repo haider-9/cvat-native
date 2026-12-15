@@ -2624,13 +2624,17 @@ void JobWorkspace::chooseAutoAnnotationClass()
         {QStringLiteral("Oval"), QStringLiteral("oval"), 1},
         {QStringLiteral("Type 1 Callout"), QStringLiteral("type1"), 0},
         {QStringLiteral("Type 2 Callout"), QStringLiteral("type2"), 0},
+        {QStringLiteral("Text"), QStringLiteral("headings"), 4},
+        {QStringLiteral("Dimension Text"), QStringLiteral("dimension-text"), 0},
     };
     const auto resolveLabel = [&](const Option& selected) -> const Label* {
         const bool circles = selected.mode == QStringLiteral("circles");
         const bool callout = selected.mode.startsWith(QStringLiteral("type"));
         const int digit = selected.digit;
         const QString className = digit ? QStringLiteral("tag%1").arg(digit)
-                                        : callout ? selected.mode : QStringLiteral("dimensionline");
+            : callout ? selected.mode
+            : selected.mode == QStringLiteral("dimension-text") ? QStringLiteral("dimensiontext")
+                                                               : QStringLiteral("dimensionline");
         static const QRegularExpression separator(QStringLiteral("[\\s_-]+"));
         const auto supportsRectangles = [](const Label& entry) {
             return !entry.hasParent &&
@@ -2655,6 +2659,9 @@ void JobWorkspace::chooseAutoAnnotationClass()
                 const QString name = QString(entry.name).remove(separator).toCaseFolded();
                 return supportsRectangles(entry) && pattern.match(name).hasMatch();
             });
+        }
+        if (selected.mode == QStringLiteral("dimension-text") && namedLabel == labels_.cend()) {
+            namedLabel = matchLabel(QStringLiteral("dimtext"));
         }
         const Label* label = namedLabel != labels_.cend() ? &*namedLabel : nullptr;
         if (digit && !label) {
@@ -2718,7 +2725,6 @@ void JobWorkspace::chooseAutoAnnotationClass()
 
     const auto& selected = options.at(classSelector->currentIndex());
     const int digit = selected.digit;
-    const bool callout = selected.mode.startsWith(QStringLiteral("type"));
     const auto* label = resolveLabel(selected);
     if (!label) {
         const auto message = digit
@@ -2735,9 +2741,15 @@ void JobWorkspace::chooseAutoAnnotationClass()
     canvas_->setActiveLabel(label->id);
     activateTool(CanvasTool::AutoAnnotate);
     canvas_->setFocus();
-    setStatus((digit || callout) ? QStringLiteral("Include the full %1 outline in the selection (Esc to cancel)")
-                          .arg(selected.name.toLower())
-                    : QStringLiteral("Include both endpoint ticks of each dimension line (Esc to cancel)"));
+    const auto hint = selected.mode == QStringLiteral("headings")
+        ? QStringLiteral("Include the text and the rectangle below it (Esc to cancel)")
+        : selected.mode == QStringLiteral("dimension-text")
+            ? QStringLiteral("Include the measurement and its dimension line (Esc to cancel)")
+        : selected.mode == QStringLiteral("dimensions")
+            ? QStringLiteral("Include both endpoint ticks of each dimension line (Esc to cancel)")
+            : QStringLiteral("Include the full %1 outline in the selection (Esc to cancel)")
+                  .arg(selected.name.toLower());
+    setStatus(hint);
 }
 
 void JobWorkspace::showNewLabelDialog()
