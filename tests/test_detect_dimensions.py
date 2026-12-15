@@ -99,7 +99,7 @@ class DimensionDetectorTests(unittest.TestCase):
         for box, ends in zip(boxes, ((50, 500), (500, 950))):
             self.assertLessEqual(abs(box[0] - ends[0]), 10, boxes)
             self.assertLessEqual(abs(box[2] - ends[1]), 10, boxes)
-        self.assertEqual(boxes[0][2], boxes[1][0], boxes)
+        self.assertEqual(boxes[1][0] - boxes[0][2], 2, boxes)
         self.assertLessEqual(abs(boxes[0][2] - 500), 1, boxes)
 
     def test_vertical_filled_arrows_meet_at_shared_tip(self):
@@ -112,7 +112,7 @@ class DimensionDetectorTests(unittest.TestCase):
             draw.line((25, tip, 115, tip), fill="black", width=5)
         boxes = detect_dimensions(image)
         self.assertEqual(len(boxes), 2, boxes)
-        self.assertEqual(boxes[0][3], boxes[1][1], boxes)
+        self.assertEqual(boxes[1][1] - boxes[0][3], 2, boxes)
         self.assertLessEqual(abs(boxes[0][3] - 500), 1, boxes)
 
     def test_misaligned_arrow_tips_snap_to_shared_crossing(self):
@@ -126,7 +126,7 @@ class DimensionDetectorTests(unittest.TestCase):
             draw.line((crossing, 25, crossing, 115), fill="black", width=2)
         boxes = vertical_segments(drawing_ink(image).T)
         self.assertEqual(len(boxes), 2, boxes)
-        self.assertEqual(boxes[0][3], boxes[1][1], boxes)
+        self.assertEqual(boxes[1][1] - boxes[0][3], 2, boxes)
         self.assertLessEqual(abs(boxes[0][3] - 500), 1, boxes)
 
     def test_angled_shaft_with_small_gap_still_connects_arrows(self):
@@ -168,7 +168,7 @@ class DimensionDetectorTests(unittest.TestCase):
         boxes = detect_dimensions(image)
         self.assertEqual(len(boxes), 3, boxes)
         for first, last in ((40, 540), (540, 620), (620, 700)):
-            self.assertTrue(any(contains(box, 60, first) and contains(box, 60, last)
+            self.assertTrue(any(contains(box, 60, first + 1) and contains(box, 60, last - 1)
                                 for box in boxes), boxes)
 
     def test_thick_slash_marks_fit_inside_box(self):

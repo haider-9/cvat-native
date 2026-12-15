@@ -229,8 +229,8 @@ def vertical_segments(ink):
                 surroundings = ink[first:last, max(0, center - half):min(ink.shape[1], center + half + 1)]
                 if surroundings.mean() > (0.2 if supported else 0.14):
                     continue
-                start_padding = 0 if arrow_pairs and any(other_last == first for _, other_last in pairs) else end_padding
-                finish_padding = 0 if arrow_pairs and any(other_first == last for other_first, _ in pairs) else end_padding
+                start_padding = -1 if arrow_pairs and any(other_last == first for _, other_last in pairs) else end_padding
+                finish_padding = -1 if arrow_pairs and any(other_first == last for other_first, _ in pairs) else end_padding
                 boxes.append([int(center - padding), int(first - start_padding),
                               int(center + padding + 1), int(last + finish_padding)])
     return boxes
