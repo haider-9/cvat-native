@@ -93,6 +93,7 @@ public:
     int updateVisibleShapes(const QVector<QPair<QString, Shape>>& updates);
     bool removeObject(const QString& key);
     bool removeObjects(const QSet<QString>& keys);
+    int removeDuplicateShapesOnCurrentFrame();
 
     bool setObjectLabel(const QString& key, int labelId);
     // Changes only the class of every selected object as one undoable step.

@@ -24,33 +24,80 @@ def ticks_on_line(ink, x, start, end, width):
     inner = max(2, width)
     outer = max(inner + 3, round(2.3 * width))
     distances = np.arange(inner, outer + 1)
-    centers = np.arange(max(start, outer), min(end, ink.shape[0] - outer))
-    if centers.size == 0 or x < outer or x + outer >= ink.shape[1]:
-        return [], outer
+    centers = np.arange(start, end)
+    height, columns = ink.shape
+    top, bottom = start - outer, end + outer
+    left_edge, right_edge = x - outer, x + outer + 1
+    strip = ink[max(0, top):bottom, max(0, left_edge):right_edge]
+    padded = np.pad(strip, ((max(0, -top), max(0, bottom - height)),
+                            (max(0, -left_edge), max(0, right_edge - columns))))
+    rows = np.arange(end - start)[:, None] + outer
+    above, below = rows - distances, rows + distances
+    left, right = outer - distances, outer + distances
+    upper_left = padded[above, left]
+    upper_right = padded[above, right]
+    lower_left = padded[below, left]
+    lower_right = padded[below, right]
 
-    above = centers[:, None] - distances
-    below = centers[:, None] + distances
-    down_right = ink[above, x - distances] & ink[below, x + distances]
-    down_left = ink[above, x + distances] & ink[below, x - distances]
-    score = np.maximum(down_right.mean(axis=1), down_left.mean(axis=1))
+    down_right = (upper_left & lower_right).mean(axis=1)
+    down_left = (upper_right & lower_left).mean(axis=1)
+    solid = (upper_left & upper_right & lower_left & lower_right).mean(axis=1) >= 0.65
+    score = np.where(solid, 0, np.maximum(down_right, down_left))
+
+    # An isolated half tick can anchor a segment when its other end
+    # has a full tick, or when a crop edge explains the missing arm.
+    arms = (upper_left, upper_right, lower_left, lower_right)
+    counts = np.stack([arm.mean(axis=1) for arm in arms])
+    isolated = (counts.max(axis=0) == 1) & (np.sort(counts, axis=0)[-2] <= 0.25)
+    at_crop_edge = ((centers < outer) | (centers >= ink.shape[0] - outer)
+                    | (x < outer) | (x >= ink.shape[1] - outer))
+    full_tick_runs = list(runs((score >= 0.65)[:, None]))
+    near_shaft_end = (centers - start <= 4 * outer) | (end - 1 - centers <= 4 * outer)
+    half_tick = isolated & (at_crop_edge | (near_shaft_end & (len(full_tick_runs) == 1)))
+    score = np.where(half_tick, np.maximum(score, 0.65), score)
+
+    candidates = []
+    for _, first, last in runs((score >= 0.65)[:, None]):
+        best = score[first:last].max()
+        peak = np.flatnonzero(score[first:last] == best)
+        y = int(centers[first + peak[len(peak) // 2]])
+        candidates.append((best, y))
+
+    # When an extension line meets a slash, its narrow perpendicular
+    # stroke locates the junction more precisely than a thick slash.
+    wing_size = max(3, outer)
+    for left, right in ((max(0, x - 3 * outer), x - 2 * outer),
+                        (x + 2 * outer + 1, min(columns, x + 3 * outer + 1))):
+        if right - left < wing_size // 2:
+            continue
+        wing = ink[:, left:right].mean(axis=1)
+        flank = max(2, width)
+        earlier = np.maximum(centers - flank, 0)
+        later = np.minimum(centers + flank, height - 1)
+        junction = ((score >= 0.65) & (wing[centers] >= 0.65)
+                    & (wing[earlier] <= 0.35) & (wing[later] <= 0.35))
+        for _, first, last in runs(junction[:, None]):
+            center = (first + last - 1) // 2
+            candidates.append((1.0 + score[center], int(centers[center])))
 
     ticks = []
-    for _, first, last in runs((score >= 0.65)[:, None]):
-        peak = np.flatnonzero(score[first:last] == score[first:last].max())
-        y = int(centers[first + peak[len(peak) // 2]])
-        if ticks and y - ticks[-1] <= 2 * outer:
-            continue
-        ticks.append(y)
+    for confidence, y in sorted(candidates, reverse=True):
+        spacing = 2.5 * outer if confidence <= 0.65 else 2 * outer
+        if all(abs(y - other) > spacing for other in ticks):
+            ticks.append(y)
+    ticks.sort()
     return ticks, outer
 
 
 def vertical_segments(ink):
-    # Bridge one or two missing pixels along the shaft, for example where
-    # a colored annotation overlay obscures the underlying line.
+    # Bridge short breaks between visible pixels in the same shaft column.
     shaft = ink.copy()
-    shaft[1:-1] |= ink[:-2] & ink[2:]
-    shaft[1:-2] |= ink[:-3] & ink[3:]
-    shaft[2:-1] |= ink[:-3] & ink[3:]
+    for gap in range(1, 5):
+        if gap + 1 >= ink.shape[0]:
+            break
+        ends = ink[:-gap - 1] & ink[gap + 1:]
+        for offset in range(1, gap + 1):
+            shaft[offset:offset + len(ends)] |= ends
     boxes = []
     accepted = []
     candidates = sorted(

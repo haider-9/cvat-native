@@ -208,6 +208,38 @@ TEST(AnnotationModel, AddingAndUpdatingShapesIncrementsRevisionAndDirty)
     EXPECT_GT(model.revision(), revAfterAdd);
 }
 
+TEST(AnnotationModel, RemovesIdenticalOverlappingShapesAsOneUndoStep)
+{
+    AnnotationModel model;
+    Shape original;
+    original.labelId = 1;
+    original.points = {10, 20, 40, 50};
+
+    Shape duplicate = original;
+    duplicate.points = {40, 50, 10, 20};
+    duplicate.source = QStringLiteral("auto");
+    Shape elsewhere = original;
+    elsewhere.points = {15, 20, 45, 50};
+    Shape differentClass = original;
+    differentClass.labelId = 2;
+    Shape differentAttributes = original;
+    differentAttributes.attributes = {{3, QStringLiteral("different")}};
+
+    model.addShapes({original, duplicate, duplicate, elsewhere, differentClass, differentAttributes});
+    model.setCurrentFrame(1);
+    model.addShape(original);
+    model.setCurrentFrame(0);
+    EXPECT_EQ(model.removeDuplicateShapesOnCurrentFrame(), 2);
+    ASSERT_EQ(model.visibleShapes().size(), 4);
+    EXPECT_EQ(model.visibleShapes().first().shape.points, original.points);
+    EXPECT_EQ(model.removeDuplicateShapesOnCurrentFrame(), 0);
+    model.setCurrentFrame(1);
+    EXPECT_EQ(model.visibleShapes().size(), 1);
+    model.setCurrentFrame(0);
+    EXPECT_TRUE(model.undo());
+    EXPECT_EQ(model.visibleShapes().size(), 6);
+}
+
 TEST(AnnotationModel, HiddenLabelsAreExcludedFromVisibleDataAndSelection)
 {
     AnnotationModel model;

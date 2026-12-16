@@ -769,6 +769,20 @@ void JobWorkspace::setupUi()
     this->addAction(pasteAnnotationsAction);
     bridgeMenu->addSeparator();
     connect(addIconAction(bridgeMenu, Icon::Trash, QStringLiteral("Delete annotations")), &QAction::triggered, this, &JobWorkspace::showDeleteDialog);
+    auto* removeDuplicates = addIconAction(bridgeMenu, Icon::Trash, QStringLiteral("Delete duplicate annotations"));
+    removeDuplicates->setStatusTip(QStringLiteral("Remove identical overlapping annotations on this frame"));
+    connect(removeDuplicates, &QAction::triggered, this, [this]() {
+        if (!annotationsLoaded_) {
+            setStatus(QStringLiteral("Wait for annotations to load"), true);
+            return;
+        }
+        const int removed = model_->removeDuplicateShapesOnCurrentFrame();
+        const QString message = removed == 0
+            ? QStringLiteral("No duplicate annotations on this frame")
+            : tr("Removed %n duplicate annotation(s) on this frame", nullptr, removed);
+        setStatus(message);
+        showToast(message);
+    });
     bridgeMenu->addAction(QStringLiteral("Grow / shrink rectangles"), this,
                           &JobWorkspace::showGrowDialog);
     bridgeMenu->addAction(QStringLiteral("Move annotations"), this,

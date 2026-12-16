@@ -3,6 +3,7 @@
 #include "cvatnative/annotation/Geometry.h"
 
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QHash>
 #include <QSet>
@@ -807,6 +808,37 @@ int AnnotationModel::updateVisibleShapes(const QVector<QPair<QString, Shape>>& u
     }
     endMutation();
     return changed;
+}
+
+int AnnotationModel::removeDuplicateShapesOnCurrentFrame()
+{
+    QSet<QByteArray> seen;
+    QSet<QString> duplicates;
+    for (const auto& shape : data_.shapes) {
+        if (shape.frame != currentFrame_ || shape.outside ||
+            hiddenLabels_.contains(shape.labelId) || !shape.elements.isEmpty()) {
+            continue;
+        }
+
+        QJsonObject signature = shape.toJson();
+        signature.remove(QStringLiteral("id"));
+        signature.remove(QStringLiteral("z_order"));
+        signature.remove(QStringLiteral("source"));
+        if (shape.type == QStringLiteral("rectangle") && shape.points.size() == 4) {
+            const auto& p = shape.points;
+            signature.insert(QStringLiteral("points"), QJsonArray{
+                std::min(p[0], p[2]), std::min(p[1], p[3]),
+                std::max(p[0], p[2]), std::max(p[1], p[3])});
+        }
+        const auto key = QJsonDocument(signature).toJson(QJsonDocument::Compact);
+        if (seen.contains(key)) {
+            duplicates.insert(keyForShape(shape));
+        } else {
+            seen.insert(key);
+        }
+    }
+
+    return removeObjects(duplicates) ? int(duplicates.size()) : 0;
 }
 
 bool AnnotationModel::removeObject(const QString& key)
