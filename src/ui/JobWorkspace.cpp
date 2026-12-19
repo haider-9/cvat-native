@@ -784,7 +784,9 @@ void JobWorkspace::setupUi()
         showToast(message);
     });
     bridgeMenu->addAction(QStringLiteral("Grow / shrink rectangles"), this,
-                          &JobWorkspace::showGrowDialog);
+                          [this]() { showGrowDialog(false); });
+    bridgeMenu->addAction(QStringLiteral("Grow / shrink selected labels"), this,
+                          [this]() { showGrowDialog(true); });
     bridgeMenu->addAction(QStringLiteral("Move annotations"), this,
                           &JobWorkspace::showMoveDialog);
     relabelSelectionAction_ = addIconAction(
@@ -2475,11 +2477,28 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
 
     QByteArray png;
     QBuffer buffer(&png);
-    QFile script(QStringLiteral(":/detect_dimensions.py"));
+    const bool doors = autoAnnotationMode_ == QStringLiteral("doors");
+    QFile script(doors ? QStringLiteral(":/detect_doors.py") : QStringLiteral(":/detect_dimensions.py"));
     if (!buffer.open(QIODevice::WriteOnly) || !crop.save(&buffer, "PNG") ||
         !script.open(QIODevice::ReadOnly)) {
         showToast(QStringLiteral("Could not prepare the detection request"), true, 4000);
         return;
+    }
+
+    QStringList arguments{QStringLiteral("-c"), QString::fromUtf8(script.readAll())};
+    if (doors) {
+        for (const auto& name : {QStringLiteral("single"), QStringLiteral("double"),
+                                 QStringLiteral("double-upright"), QStringLiteral("double-wide"),
+                                 QStringLiteral("steep"), QStringLiteral("wall")}) {
+            QFile exemplar(QStringLiteral(":/door_templates/%1.png").arg(name));
+            if (!exemplar.open(QIODevice::ReadOnly)) {
+                showToast(QStringLiteral("Could not load the door templates"), true, 4000);
+                return;
+            }
+            arguments.append(QString::fromLatin1(exemplar.readAll().toBase64()));
+        }
+    } else {
+        arguments.append(autoAnnotationMode_);
     }
 
     const QString labelName = label->name;
@@ -2613,8 +2632,7 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
             : fallback;
     }
     timeout->start(300000);
-    process->start(python, {QStringLiteral("-c"), QString::fromUtf8(script.readAll()),
-                            autoAnnotationMode_});
+    process->start(python, arguments);
 }
 
 void JobWorkspace::chooseAutoAnnotationClass()
@@ -2640,6 +2658,11 @@ void JobWorkspace::chooseAutoAnnotationClass()
         {QStringLiteral("Type 2 Callout"), QStringLiteral("type2"), 0},
         {QStringLiteral("Text"), QStringLiteral("headings"), 4},
         {QStringLiteral("Dimension Text"), QStringLiteral("dimension-text"), 0},
+        {QStringLiteral("Door"), QStringLiteral("doors"), 0},
+    };
+    const auto supportsRectangles = [](const Label& entry) {
+        return !entry.hasParent &&
+            (entry.type == QStringLiteral("any") || entry.type == QStringLiteral("rectangle"));
     };
     const auto resolveLabel = [&](const Option& selected) -> const Label* {
         const bool circles = selected.mode == QStringLiteral("circles");
@@ -2647,13 +2670,10 @@ void JobWorkspace::chooseAutoAnnotationClass()
         const int digit = selected.digit;
         const QString className = digit ? QStringLiteral("tag%1").arg(digit)
             : callout ? selected.mode
+            : selected.mode == QStringLiteral("doors") ? QStringLiteral("door")
             : selected.mode == QStringLiteral("dimension-text") ? QStringLiteral("dimensiontext")
                                                                : QStringLiteral("dimensionline");
         static const QRegularExpression separator(QStringLiteral("[\\s_-]+"));
-        const auto supportsRectangles = [](const Label& entry) {
-            return !entry.hasParent &&
-                (entry.type == QStringLiteral("any") || entry.type == QStringLiteral("rectangle"));
-        };
         const auto matchLabel = [this, &supportsRectangles](const QString& className) {
             return std::find_if(labels_.cbegin(), labels_.cend(), [&](const Label& entry) {
                 const QString name = QString(entry.name).remove(separator).toCaseFolded();
@@ -2673,6 +2693,9 @@ void JobWorkspace::chooseAutoAnnotationClass()
                 const QString name = QString(entry.name).remove(separator).toCaseFolded();
                 return supportsRectangles(entry) && pattern.match(name).hasMatch();
             });
+        }
+        if (selected.mode == QStringLiteral("doors") && namedLabel == labels_.cend()) {
+            namedLabel = matchLabel(QStringLiteral("tagdoor"));
         }
         if (selected.mode == QStringLiteral("dimension-text") && namedLabel == labels_.cend()) {
             namedLabel = matchLabel(QStringLiteral("dimtext"));
@@ -2711,14 +2734,27 @@ void JobWorkspace::chooseAutoAnnotationClass()
     }
     auto* destination = new QLabel(&dialog);
     destination->setTextFormat(Qt::PlainText);
+    auto* doorClass = new QComboBox(&dialog);
+    doorClass->setAccessibleName(QStringLiteral("Door label"));
+    doorClass->addItem(QStringLiteral("Choose a Door label"));
+    for (const auto& label : labels_) {
+        if (supportsRectangles(label)) {
+            doorClass->addItem(label.name, label.id);
+        }
+    }
+    doorClass->setCurrentIndex(std::max(0, doorClass->findData(doorAnnotationLabel_)));
     const auto updateDestination = [&](int index) {
         const auto& selected = options.at(index);
         const auto* label = resolveLabel(selected);
+        const bool chooseDoorClass = selected.mode == QStringLiteral("doors") && !label;
+        doorClass->setVisible(chooseDoorClass && doorClass->count() > 1);
         const auto binding = selected.digit
             ? QStringLiteral("Tag %1").arg(selected.digit) : selected.name;
         destination->setText(label
             ? QStringLiteral("%1 → %2").arg(binding, label->name)
-            : QStringLiteral("%1 · No compatible CVAT label").arg(binding));
+            : chooseDoorClass && doorClass->count() > 1
+                ? QStringLiteral("CVAT label for detected doors")
+                : QStringLiteral("%1 · No compatible CVAT label").arg(binding));
     };
     connect(classSelector, &QComboBox::currentIndexChanged, &dialog, updateDestination);
     updateDestination(classSelector->currentIndex());
@@ -2732,6 +2768,7 @@ void JobWorkspace::chooseAutoAnnotationClass()
     layout->addWidget(classSelector);
     layout->addWidget(continuous);
     layout->addWidget(destination);
+    layout->addWidget(doorClass);
     layout->addWidget(buttons);
     if (dialog.exec() != QDialog::Accepted) {
         return;
@@ -2740,6 +2777,13 @@ void JobWorkspace::chooseAutoAnnotationClass()
     const auto& selected = options.at(classSelector->currentIndex());
     const int digit = selected.digit;
     const auto* label = resolveLabel(selected);
+    if (!label && selected.mode == QStringLiteral("doors")) {
+        const auto* mapped = model_->label(doorClass->currentData().toInt());
+        if (mapped && supportsRectangles(*mapped)) {
+            label = mapped;
+            doorAnnotationLabel_ = mapped->id;
+        }
+    }
     if (!label) {
         const auto message = digit
             ? QStringLiteral("Bind Tag %1 to a Rectangle or Any label in Bind keys").arg(digit)
@@ -2756,7 +2800,7 @@ void JobWorkspace::chooseAutoAnnotationClass()
     activateTool(CanvasTool::AutoAnnotate);
     canvas_->setFocus();
     const auto hint = selected.mode == QStringLiteral("headings")
-        ? QStringLiteral("Include the text and the rectangle below it (Esc to cancel)")
+        ? QStringLiteral("Include the heading and the rectangle or floor area below it (Esc to cancel)")
         : selected.mode == QStringLiteral("dimension-text")
             ? QStringLiteral("Include the measurement and its dimension line (Esc to cancel)")
         : selected.mode == QStringLiteral("dimensions")
@@ -2983,23 +3027,26 @@ void JobWorkspace::showLabelContextMenu(const QString& key, const QPoint& global
     menu.exec(globalPos);
 }
 
-void JobWorkspace::showGrowDialog()
+void JobWorkspace::showGrowDialog(bool selectedOnly)
 {
     if (!model_) {
         return;
     }
 
-    if (growDialog_) {
-        growDialog_->raise();
-        growDialog_->activateWindow();
+    auto& openDialog = selectedOnly ? growSelectedDialog_ : growDialog_;
+    if (openDialog) {
+        openDialog->raise();
+        openDialog->activateWindow();
         return;
     }
 
     auto* dialog = new QDialog(this);
-    growDialog_ = dialog;
+    openDialog = dialog;
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowFlags(Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint | Qt::CustomizeWindowHint);
-    dialog->resize(460, 460);
+    if (!selectedOnly) {
+        dialog->resize(460, 460);
+    }
 
     auto* layout = new QVBoxLayout(dialog);
     layout->setSpacing(10);
@@ -3007,24 +3054,41 @@ void JobWorkspace::showGrowDialog()
     auto* header = new QLabel(dialog);
     layout->addWidget(header);
 
-    auto countRectsForFrame = [this]() -> QHash<int, int> {
+    const auto eligible = [this, selectedOnly](const AnnotationModel::VisibleShape& visible) {
+        return visible.shape.type == QStringLiteral("rectangle") && visible.shape.points.size() == 4 &&
+            (!selectedOnly || model_->selection().contains(visible.key));
+    };
+    auto countRectsForFrame = [this, eligible]() -> QHash<int, int> {
         QHash<int, int> counts;
         for (const auto& visible : model_->visibleShapes()) {
-            if (visible.shape.type == QStringLiteral("rectangle") &&
-                visible.shape.points.size() == 4) {
+            if (eligible(visible)) {
                 counts[visible.shape.labelId]++;
             }
         }
         return counts;
     };
 
-    auto* filter = new LabelFilterWidget(labels_, countRectsForFrame(), QStringLiteral("rectangles"), dialog);
-    layout->addWidget(filter, 1);
+    LabelFilterWidget* filter = nullptr;
+    if (!selectedOnly) {
+        filter = new LabelFilterWidget(labels_, countRectsForFrame(), QStringLiteral("rectangles"), dialog);
+        layout->addWidget(filter, 1);
+    }
 
-    auto updateHeader = [this, header, filter, dialog]() {
+    auto updateHeader = [this, header, filter, dialog, countRectsForFrame]() {
         const int frame = model_->currentFrame();
-        dialog->setWindowTitle(QStringLiteral("Grow / shrink rectangles · Frame %1").arg(frame));
-        if (filter->hasMatchingLabels()) {
+        if (filter) {
+            dialog->setWindowTitle(QStringLiteral("Grow / shrink rectangles · Frame %1").arg(frame));
+        }
+        if (!filter) {
+            dialog->setWindowTitle(QStringLiteral("Grow / shrink selected labels · Frame %1").arg(frame));
+            int count = 0;
+            const auto counts = countRectsForFrame();
+            for (int matches : counts) {
+                count += matches;
+            }
+            header->setText(count > 0 ? QStringLiteral("%1 selected rectangle(s)").arg(count)
+                                      : QStringLiteral("Select rectangles on the canvas to resize them."));
+        } else if (filter->hasMatchingLabels()) {
             header->setText(QStringLiteral("<b>Frame %1</b>: Select rectangle classes to grow or shrink in real time.")
                                 .arg(frame));
         } else {
@@ -3055,7 +3119,7 @@ void JobWorkspace::showGrowDialog()
     undoBtn->setEnabled(model_->canUndo());
     auto* closeBtn = new QPushButton(QStringLiteral("Close"), dialog);
 
-    const bool hasRects = filter->hasMatchingLabels();
+    const bool hasRects = !countRectsForFrame().isEmpty();
     growBtn->setEnabled(hasRects);
     shrinkBtn->setEnabled(hasRects);
 
@@ -3068,9 +3132,9 @@ void JobWorkspace::showGrowDialog()
 
     connect(closeBtn, &QPushButton::clicked, dialog, &QDialog::close);
 
-    auto apply = [this, filter, amount, undoBtn](double direction) -> bool {
-        const QSet<int> selectedLabels = filter->selectedLabelIds();
-        if (selectedLabels.isEmpty()) {
+    auto apply = [this, filter, amount, undoBtn, eligible](double direction) -> bool {
+        const QSet<int> selectedLabels = filter ? filter->selectedLabelIds() : QSet<int>{};
+        if (filter && selectedLabels.isEmpty()) {
             QMessageBox::warning(this, QStringLiteral("No labels selected"),
                                  QStringLiteral("Check at least one label to grow or shrink."));
             return false;
@@ -3081,9 +3145,7 @@ void JobWorkspace::showGrowDialog()
         QVector<QPair<QString, Shape>> updates;
 
         for (const auto& visible : model_->visibleShapes()) {
-            if (visible.shape.type != QStringLiteral("rectangle") ||
-                visible.shape.points.size() != 4 ||
-                !selectedLabels.contains(visible.shape.labelId)) {
+            if (!eligible(visible) || (filter && !selectedLabels.contains(visible.shape.labelId))) {
                 continue;
             }
             Shape shape = visible.shape;
@@ -3137,14 +3199,19 @@ void JobWorkspace::showGrowDialog()
         undoBtn->setEnabled(model_->canUndo());
     });
 
-    connect(model_, &AnnotationModel::frameChanged, dialog,
-            [this, filter, updateHeader, countRectsForFrame, growBtn, shrinkBtn](int) {
-        filter->reload(labels_, countRectsForFrame(), QStringLiteral("rectangles"));
+    const auto refresh = [this, filter, updateHeader, countRectsForFrame, growBtn, shrinkBtn]() {
+        const auto counts = countRectsForFrame();
+        if (filter) {
+            filter->reload(labels_, counts, QStringLiteral("rectangles"));
+        }
         updateHeader();
-        const bool hasRects = filter->hasMatchingLabels();
-        growBtn->setEnabled(hasRects);
-        shrinkBtn->setEnabled(hasRects);
-    });
+        growBtn->setEnabled(!counts.isEmpty());
+        shrinkBtn->setEnabled(!counts.isEmpty());
+    };
+    connect(model_, &AnnotationModel::frameChanged, dialog, refresh);
+    if (selectedOnly) {
+        connect(model_, &AnnotationModel::selectionChanged, dialog, refresh);
+    }
 
     dialog->show();
 }

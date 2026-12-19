@@ -110,7 +110,7 @@ private:
     void detectRegion(const QImage& crop, const QRect& region);
     void cancelDetection();
     void showLabelContextMenu(const QString& key, const QPoint& globalPos);
-    void showGrowDialog();
+    void showGrowDialog(bool selectedOnly);
     void showMoveDialog();
     void showRelabelDialog(bool selectedOnly = false);
     void showDeleteDialog();
@@ -191,6 +191,7 @@ private:
     int displayedFrame_ = -1;
     quint64 detectionGeneration_ = 0;
     int autoAnnotationLabel_ = 0;
+    int doorAnnotationLabel_ = 0;
     QString autoAnnotationMode_;
     bool continuousDetection_ = false;
     bool resumeDetection_ = false;
@@ -198,6 +199,7 @@ private:
     QProcess* detectorProcess_ = nullptr;
     int frameCount_ = 1;
     QPointer<QDialog> growDialog_;
+    QPointer<QDialog> growSelectedDialog_;
 };
 
 } // namespace cvat

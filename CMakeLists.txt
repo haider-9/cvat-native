@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(cvat-native
-    VERSION 0.2.16
+    VERSION 0.2.17
     DESCRIPTION "Native Qt6 annotation client for a CVAT backend"
     LANGUAGES CXX
 )
@@ -131,7 +131,15 @@ qt_add_executable(cvat-native WIN32 src/app/main.cpp)
 qt_add_resources(cvat-native auto_annotation
     PREFIX "/"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/inference"
-    FILES src/inference/detect_dimensions.py
+    FILES
+        src/inference/detect_dimensions.py
+        src/inference/detect_doors.py
+        src/inference/door_templates/single.png
+        src/inference/door_templates/double.png
+        src/inference/door_templates/double-upright.png
+        src/inference/door_templates/double-wide.png
+        src/inference/door_templates/steep.png
+        src/inference/door_templates/wall.png
 )
 target_link_libraries(cvat-native PRIVATE cvat_ui)
 

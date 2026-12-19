@@ -1,5 +1,6 @@
 """Detect axis-aligned dimension segments in an engineering drawing crop."""
 
+import csv
 import io
 import json
 import re
@@ -501,6 +502,62 @@ def text_lines(components, gap=0.8):
     return groups
 
 
+def headings_above_floor_areas(image):
+    tesseract = shutil.which("tesseract")
+    if not tesseract:
+        return []
+    png = io.BytesIO()
+    image.convert("RGB").save(png, format="PNG")
+    try:
+        result = subprocess.run(
+            [tesseract, "stdin", "stdout", "--psm", "11", "-l", "eng", "tsv"],
+            input=png.getvalue(), capture_output=True, check=True, timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+    lines = {}
+    for word in csv.DictReader(io.StringIO(result.stdout.decode()), delimiter="\t"):
+        if word["level"] != "5" or not word["text"].strip():
+            continue
+        key = tuple(word[field] for field in ("block_num", "par_num", "line_num"))
+        x, y, w, h = (int(word[field]) for field in ("left", "top", "width", "height"))
+        lines.setdefault(key, []).append((x, y, x + w, y + h, word["text"].strip()))
+
+    area = re.compile(r"\d[\d,.\s]*\s*(?:S\.?\s*F\.?|SQ\.?\s*FT\.?)", re.IGNORECASE)
+    anchors, titles = [], []
+    for words in lines.values():
+        left, top = min(w[0] for w in words), min(w[1] for w in words)
+        right, bottom = max(w[2] for w in words), max(w[3] for w in words)
+        box = [left, top, right, bottom]
+        text = " ".join(w[4] for w in sorted(words))
+        if area.fullmatch(text):
+            anchors.append(box)
+        elif any(char.isalpha() for char in text):
+            titles.append(box)
+
+    boxes = []
+    for left, top, right, bottom in anchors:
+        height, width = bottom - top, right - left
+        center = (left + right) / 2
+        edge = top
+        heading = None
+        for line in sorted(titles, key=lambda box: box[3], reverse=True):
+            x1, y1, x2, y2 = line
+            if not 0 <= edge - y2 <= height * (2.1 if heading is None else 0.9):
+                continue
+            if not height * 0.55 <= y2 - y1 <= height * 1.65:
+                continue
+            if abs((x1 + x2) / 2 - center) > max(height, width * 0.28):
+                continue
+            heading = line.copy() if heading is None else [
+                min(x1, heading[0]), y1, max(x2, heading[2]), heading[3]]
+            edge = y1
+        if heading:
+            boxes.append(heading)
+    return boxes
+
+
 def detect_headings(image):
     ink = drawing_ink(image)
     components = text_components(ink)
@@ -527,6 +584,11 @@ def detect_headings(image):
             edge = line[1]
         if bottom_line:
             results.append(bottom_line)
+    for box in headings_above_floor_areas(image):
+        results = [existing for existing in results
+                   if not (min(box[2], existing[2]) > max(box[0], existing[0])
+                           and min(box[3], existing[3]) > max(box[1], existing[1]))]
+        results.append(box)
     return results
 
 
@@ -539,12 +601,16 @@ def dimension_text_rows(image, tesseract):
     results = []
     # Seed groups with glyph-height components, then include small
     # punctuation above and between their baselines.
-    for x1, y1, x2, y2 in text_lines([c for c in components if c[3] - c[1] >= 9], gap=1.35):
+    for x1, y1, x2, y2 in text_lines([c for c in components if c[3] - c[1] >= 9], gap=1.65):
         h, w = y2 - y1, x2 - x1
         if w < 0.55 * h or x1 == 0 or y1 == 0 or x2 == ink.shape[1] or y2 == ink.shape[0]:
             continue
-        below = shaft_ink[y2 + 1:y2 + max(4, round(h * 0.7)), max(0, x1 - h // 2):x2 + h // 2]
-        if not below.size or below.mean(axis=1).max() < 0.70:
+        below = shaft_ink[y2 + 1:y2 + max(4, round(h * 1.15)),
+                          max(0, x1 - h // 2):x2 + h // 2]
+        has_shaft = below.size and below.mean(axis=1).max() >= 0.70
+        # A tight selection can deliberately leave out the dimension line.
+        # Only try that case when the text fills most of the selected area.
+        if not has_shaft and (w < h or w < ink.shape[1] * 0.55 or h < ink.shape[0] * 0.35):
             continue
 
         for a, b, c, d in components:
@@ -554,10 +620,13 @@ def dimension_text_rows(image, tesseract):
         crop = crop.resize((crop.width * 3, crop.height * 3))
         png = io.BytesIO()
         ImageOps.expand(crop, border=12, fill=255).save(png, format="PNG")
-        response = subprocess.run([tesseract, "stdin", "stdout", "--psm", "7", "-l", "eng",
-                                   "-c", "tessedit_char_whitelist=0123456789'\".,-/ "],
-                                  input=png.getvalue(), capture_output=True, check=True, timeout=10)
+        command = [tesseract, "stdin", "stdout", "--psm", "7", "-l", "eng"]
+        command.extend(["-c", "tessedit_char_whitelist=0123456789'\".,-/ "])
+        response = subprocess.run(command, input=png.getvalue(), capture_output=True,
+                                  check=True, timeout=10)
         text = response.stdout.decode().strip().replace("’", "'").replace("″", '"').replace("′", "'")
+        if not has_shaft and not any(unit in text for unit in ("'", '"')):
+            continue
         if len(text) == 1 and w >= 0.9 * h:
             continue
         if re.fullmatch(r"[0-9][0-9\s.'\"/,-]*", text):
@@ -569,10 +638,18 @@ def detect_dimension_text(image):
     tesseract = shutil.which("tesseract")
     if tesseract is None:
         raise SystemExit("Dimension Text requires Tesseract OCR with English language data.")
-    boxes = dimension_text_rows(image, tesseract)
-    vertical = image.transpose(Image.Transpose.ROTATE_270)
-    boxes.extend([top, image.height - right, bottom, image.height - left]
-                 for left, top, right, bottom in dimension_text_rows(vertical, tesseract))
+    def scan(crop):
+        boxes = dimension_text_rows(crop, tesseract)
+        vertical = crop.transpose(Image.Transpose.ROTATE_270)
+        boxes.extend([top, crop.height - right, bottom, crop.height - left]
+                     for left, top, right, bottom in dimension_text_rows(vertical, tesseract))
+        return boxes
+
+    boxes = scan(image)
+    if not boxes and max(image.size) <= 700:
+        enlarged = image.resize((image.width * 2, image.height * 2), Image.Resampling.LANCZOS)
+        boxes = [[left // 2, top // 2, (right + 1) // 2, (bottom + 1) // 2]
+                 for left, top, right, bottom in scan(enlarged)]
     return sorted(boxes, key=lambda box: (box[1], box[0]))
 
 
