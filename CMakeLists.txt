@@ -130,6 +130,19 @@ else()
 endif()
 
 qt_add_executable(cvat-native WIN32 src/app/main.cpp)
+qt_add_resources(cvat-native app_icon
+    PREFIX "/"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/packaging"
+    FILES packaging/cvat-native.png
+)
+if(WIN32)
+    enable_language(RC)
+    configure_file(packaging/cvat-native.rc.in
+                   ${CMAKE_CURRENT_BINARY_DIR}/cvat-native.rc @ONLY)
+    set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/cvat-native.rc PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/cvat-native.ico")
+    target_sources(cvat-native PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/cvat-native.rc)
+endif()
 qt_add_resources(cvat-native auto_annotation
     PREFIX "/"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/inference"

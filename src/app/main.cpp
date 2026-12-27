@@ -18,6 +18,7 @@ int main(int argc, char** argv)
     QApplication::setApplicationDisplayName(QStringLiteral("CVAT Native"));
     QApplication::setApplicationVersion(QString::fromLatin1(CVATNATIVE_VERSION));
     QApplication::setDesktopFileName(QStringLiteral("cvat-native"));
+    QApplication::setWindowIcon(QIcon(QStringLiteral(":/cvat-native.png")));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
