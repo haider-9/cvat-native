@@ -92,7 +92,15 @@ class for another region, and press Esc to stop. Each region is one undo step.
 Detection uses Pillow and NumPy locally. **Text** uses Tag 4 and looks for
 bold headings above rectangles or floor-area values such as `1,836 SF`.
 Include the full heading and the rectangle or area value below it. Floor-area
-detection uses Tesseract OCR with English language data. **Dimension Text** uses the Dimension Text class and looks for a
+detection uses Tesseract OCR with English language data. For equipment labels
+such as `LG1`, `PB-2`, and `LK2`, select **Text** and check **MEP sheet: detect
+equipment tags**. Draw around the tags; they do not need a rectangle beneath
+them. This mode also keeps normal headings above rectangles, skips text inside
+compact label rectangles, and adds padding around the text boxes. It requires
+Tesseract with English language data on PATH. Standalone tags must contain both
+letters and numbers; likely paragraph text is excluded.
+OCR and paragraph filtering are heuristic, so review the resulting boxes.
+**Dimension Text** uses the Dimension Text class and looks for a
 measurement above a horizontal line or beside a vertical line. Include the
 measurement and its line. **Room Label** uses Tag 4, detects alphabetic room
 labels with Tesseract OCR, and joins nearby lines such as `SCN PATIENT` and
@@ -100,16 +108,23 @@ labels with Tesseract OCR, and joins nearby lines such as `SCN PATIENT` and
 OCR; unfamiliar labels are still kept when recognized confidently. Room Label
 also requires Tesseract OCR on PATH with the English language data installed.
 
-Create a Python virtual environment for the detector. On Linux:
+GitHub release archives include a private detector runtime, NumPy, Pillow,
+Tesseract and English OCR data. Extract the entire archive, including its
+`detector/` directory. Detection works offline without Python, MSYS2 or OCR
+installed separately. The Linux release targets Ubuntu 24.04 or a compatible
+system; other distributions still need compatible system libraries.
+
+For source builds, create a Python virtual environment. On Linux:
 
 ```sh
 python3 -m venv ~/.local/share/cvat-native/detector
 ~/.local/share/cvat-native/detector/bin/python -m pip install pillow numpy
 ```
 
-CVAT Native automatically uses the detector environment under its standard
-user data directory. Set `CVAT_NATIVE_DETECTOR_PYTHON` to use a different
-interpreter.
+CVAT Native uses the bundled release helper when available, then checks for a
+detector environment under its standard user data directory. Set
+`CVAT_NATIVE_DETECTOR_PYTHON` to explicitly override the bundled helper with a
+Python interpreter. Source builds also need Tesseract and English data on PATH.
 
 On Windows, use `py -3 -m venv detector`, install the same packages using
 `detector\Scripts\python.exe`, and set `CVAT_NATIVE_DETECTOR_PYTHON` to
@@ -252,10 +267,16 @@ documented MinGW-w64 build.
 ## Automatic updates
 
 Pushing a version tag (for example `git tag v0.2.0 && git push origin v0.2.0`)
-runs `.github/workflows/release.yml`. It builds and tests on Linux and Windows,
+runs `.github/workflows/release.yml`. It builds on Linux and Windows,
 bundles the Qt runtime with `windeployqt` (Windows) or by copying Qt libraries
 and plugins (Linux), and attaches `cvat-native-<tag>-linux-x86_64.zip` and
-`cvat-native-<tag>-windows-x86_64.zip` to the GitHub Release.
+`cvat-native-<tag>-windows-x86_64.zip` to the GitHub Release. Both archives also
+include a frozen detector helper and its OCR dependencies. The workflow tests
+each archive after extraction into a different directory with host tools removed
+from PATH, including real English OCR and the application's detector protocol.
+Publishing waits until both platforms pass. Package versions and bundled license
+notices are recorded inside `detector/`. Updates replace this directory together
+with the application, so users do not need to repeat dependency installation.
 
 The application uses `QNetworkAccessManager` to check
 `https://api.github.com/repos/haider-9/cvat-native/releases/latest` on startup

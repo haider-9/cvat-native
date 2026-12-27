@@ -7,6 +7,7 @@ install_dir="${1:-}"
 zip_file="${2:-}"
 old_pid="${3:-}"
 exe_name="${4:-cvat-native}"
+exe_name="${exe_name##*/}"
 
 log() { printf '[cvat-native updater] %s\n' "$1" >&2; }
 
@@ -42,6 +43,10 @@ fi
 app="$install_dir/bin/$exe_name"
 [ -x "$app" ] || app="$install_dir/$exe_name"
 chmod +x "$app" 2>/dev/null || true
+if [ -f "$install_dir/detector/cvat-detector" ]; then
+    chmod +x "$install_dir/detector/cvat-detector" || exit 1
+    chmod +x "$install_dir/detector/ocr/tesseract" || exit 1
+fi
 rm -f "$zip_file"
 
 if [ ! -x "$app" ]; then

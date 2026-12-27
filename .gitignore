@@ -1,0 +1,7 @@
+/build-windows*/
+/build-ci/
+/build-detector/
+/package-root/
+/cvat-native-*.zip
+__pycache__/
+*.py[cod]

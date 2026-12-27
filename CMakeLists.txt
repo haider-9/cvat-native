@@ -188,6 +188,7 @@ if(CVATNATIVE_BUILD_TESTS)
         tests/test_frame_cache.cpp
         tests/test_update.cpp
         tests/test_settings.cpp
+        tests/test_detector_process.cpp
     )
     target_link_libraries(cvat_core_tests PRIVATE cvat_core GTest::gtest Qt6::Network Qt6::Sql)
     if(MSVC)
@@ -197,4 +198,9 @@ if(CVATNATIVE_BUILD_TESTS)
     endif()
     include(GoogleTest)
     gtest_discover_tests(cvat_core_tests)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME MepTextDetection
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mep_text.py)
+    endif()
 endif()

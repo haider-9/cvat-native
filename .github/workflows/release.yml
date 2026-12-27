@@ -46,7 +46,28 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libgtest-dev zip patchelf
+          sudo apt-get install -y ninja-build libgtest-dev zip patchelf tesseract-ocr tesseract-ocr-eng
+
+      - name: Install Windows OCR build inputs
+        if: runner.os == 'Windows'
+        id: ocr
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-tesseract-ocr
+            mingw-w64-ucrt-x86_64-tesseract-data-eng
+            mingw-w64-ucrt-x86_64-binutils
+
+      - name: Set up detector build Python
+        id: python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install detector build packages
+        run: python -m pip install -r packaging/detector-requirements.txt
 
       - name: Configure
         shell: bash
@@ -84,6 +105,17 @@ jobs:
         shell: pwsh
         run: windeployqt --release --no-translations --dir package-root package-root/cvat-native.exe
 
+      - name: Bundle detector and OCR (Linux)
+        if: runner.os == 'Linux'
+        run: python packaging/bundle-detector.py --stage package-root --ocr-root /usr
+
+      - name: Bundle detector and OCR (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ocrRoot = Join-Path '${{ steps.ocr.outputs.msys2-location }}' 'ucrt64'
+          python packaging/bundle-detector.py --stage package-root --ocr-root "$ocrRoot"
+
       - name: Create Linux archive
         if: runner.os == 'Linux'
         run: |
@@ -100,10 +132,29 @@ jobs:
           Compress-Archive -Path 'package-root/*' `
             -DestinationPath "cvat-native-$env:GITHUB_REF_NAME-windows-x86_64.zip" -Force
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Verify relocated release archive without host tools
+        shell: bash
+        run: python packaging/test-detector-bundle.py "cvat-native-${GITHUB_REF_NAME}-${{ matrix.platform }}-x86_64.zip"
+
+      - name: Upload verified archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: cvat-native-*-${{ matrix.platform }}-x86_64.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish verified releases
+    needs: release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release-assets
+      - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: |
-            cvat-native-*-linux-x86_64.zip
-            cvat-native-*-windows-x86_64.zip
+          fail_on_unmatched_files: true
+          files: release-assets/*.zip

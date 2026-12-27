@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 import numpy as np
 from PIL import Image, ImageOps
@@ -828,24 +829,23 @@ def headings_above_floor_areas(image):
     return boxes
 
 
-def detect_headings(image):
-    ink = drawing_ink(image)
+def heading_boxes_above_rectangles(ink, rectangles, relaxed=False):
     components = text_components(ink)
     results = []
-    for left, top, right, bottom in detect_rectangles(image):
+    for left, top, right, bottom in rectangles:
         width, height = right - left, bottom - top
         center = (left + right) / 2
         candidates = [box for box in components if
-                      center - width * 1.25 < box[0] < box[2] < center + width * 1.25
+                      center - width * (2.5 if relaxed else 1.25) < box[0] < box[2] < center + width * (2.5 if relaxed else 1.25)
                       and top - height * 3 <= box[1] < box[3] < top
                       and height * 0.24 <= box[3] - box[1] <= height]
         lines = [line for line in text_lines(candidates)
-                 if abs((line[0] + line[2]) / 2 - center) < width * 0.30
+                 if abs((line[0] + line[2]) / 2 - center) < width * (0.50 if relaxed else 0.30)
                  and ink[line[1]:line[3], line[0]:line[2]].mean() >= 0.19]
         edge = top
         bottom_line = None
         for line in sorted(lines, key=lambda box: box[3], reverse=True):
-            if line[3] >= edge or edge - line[3] > height * 0.65:
+            if line[3] >= edge or edge - line[3] > height * (0.80 if relaxed else 0.65):
                 continue
             if bottom_line is None:
                 bottom_line = line.copy()
@@ -854,6 +854,11 @@ def detect_headings(image):
             edge = line[1]
         if bottom_line:
             results.append(bottom_line)
+    return results
+
+
+def detect_headings(image, relaxed=False):
+    results = heading_boxes_above_rectangles(drawing_ink(image), detect_rectangles(image), relaxed)
     for box in headings_above_floor_areas(image):
         results = [existing for existing in results
                    if not (min(box[2], existing[2]) > max(box[0], existing[0])
@@ -1021,6 +1026,288 @@ def detect_dimension_text(image):
         and other[2] >= box[2] and other[3] >= box[3] for other in unique)]
 
 
+def is_mep_tag(text):
+    """Accept mixed letter/digit equipment identifiers, including common separators."""
+    return (len(text) >= 2 and re.fullmatch(r"[A-Za-z0-9]+(?:[-_./][A-Za-z0-9]+)*", text) is not None
+            and re.search(r"[A-Za-z]", text) is not None and re.search(r"[0-9]", text) is not None)
+
+
+def mep_tag_boxes(words):
+    """Filter OCR words using nearby text to exclude likely prose, not just token content.
+
+    OCR page-segmentation can split a paragraph into several blocks, so group by
+    geometry rather than depending on Tesseract's block identifiers.
+    """
+    if not words:
+        return []
+    lines = []
+    for word in sorted(words, key=lambda item: (item["box"][1], item["box"][0])):
+        left, top, right, bottom = word["box"]
+        height = bottom - top
+        matches = []
+        for line in lines:
+            overlap = max(0, min(bottom, line["bottom"]) - max(top, line["top"]))
+            min_height = min(height, line["bottom"] - line["top"])
+            gap = max(0, left - line["right"], line["left"] - right)
+            if overlap >= min_height * 0.5 and gap <= max(height, line["bottom"] - line["top"]) * 2.5:
+                matches.append((gap, line))
+        if matches:
+            line = min(matches, key=lambda item: item[0])[1]
+            line["words"].append(word)
+            line["left"] = min(line["left"], left)
+            line["right"] = max(line["right"], right)
+            line["top"] = min(line["top"], top)
+            line["bottom"] = max(line["bottom"], bottom)
+        else:
+            lines.append({"left": left, "top": top, "right": right, "bottom": bottom, "words": [word]})
+
+    def prose_words(line):
+        return sum(bool(re.fullmatch(r"[A-Za-z]{2,}", word["text"].strip(".,:;()[]")))
+                   for word in line["words"])
+
+    boxes = []
+    for line in lines:
+        plain = prose_words(line)
+        # Sentences containing one tag on the same line should not yield a box.
+        paragraph = plain >= 2
+        if not paragraph:
+            prose_above = prose_below = False
+            for other in lines:
+                if other is line or prose_words(other) < 2:
+                    continue
+                height = max(line["bottom"] - line["top"], other["bottom"] - other["top"])
+                gap = max(0, line["top"] - other["bottom"], other["top"] - line["bottom"])
+                overlap = max(0, min(line["right"], other["right"]) - max(line["left"], other["left"]))
+                min_width = min(line["right"] - line["left"], other["right"] - other["left"])
+                if gap <= height * 1.5 and overlap >= min_width * 0.5:
+                    if plain or len(line["words"]) > 1:
+                        paragraph = True
+                        break
+                    prose_above |= other["bottom"] <= line["top"]
+                    prose_below |= other["top"] >= line["bottom"]
+            paragraph |= prose_above and prose_below
+        if paragraph:
+            continue
+        for word in line["words"]:
+            if word["confidence"] >= 25 and is_mep_tag(word["text"]):
+                boxes.append(word["box"])
+    return sorted(boxes, key=lambda box: (box[1], box[0]))
+
+
+def mep_ocr_words(tsv, scale, image_size):
+    words = []
+    for row in csv.DictReader(io.StringIO(tsv), delimiter="\t"):
+        if row.get("level") != "5" or not row.get("text", "").strip():
+            continue
+        try:
+            confidence = float(row["conf"])
+            left, top, width, height = (int(row[key]) for key in ("left", "top", "width", "height"))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if confidence < 0 or width <= 0 or height <= 0:
+            continue
+        box = [max(0, left // scale), max(0, top // scale),
+               min(image_size[0], (left + width + scale - 1) // scale),
+               min(image_size[1], (top + height + scale - 1) // scale)]
+        if box[0] < box[2] and box[1] < box[3]:
+            words.append({"text": row["text"].strip(), "confidence": confidence, "box": box})
+    return words
+
+
+def parse_mep_ocr(tsv, scale, image_size):
+    return mep_tag_boxes(mep_ocr_words(tsv, scale, image_size))
+
+
+def mep_text_regions(image):
+    gray = np.asarray(image.convert("L"))
+    neutral = np.ptp(np.asarray(image.convert("RGB")), axis=2) < 85
+
+    def clean(threshold):
+        ink = (gray < threshold) & neutral
+        lines = np.zeros_like(ink)
+        long_vertical = max(40, round(min(image.size) * 0.25))
+        long_horizontal = max(65, round(min(image.size) * 0.25))
+        for column, start, end in runs(ink):
+            if end - start >= long_vertical:
+                lines[start:end, column] = True
+        for row, start, end in runs(ink.T):
+            if end - start >= long_horizontal:
+                lines[row, start:end] = True
+        return ink & ~lines
+
+    paper = float(np.percentile(gray, 80))
+    broad = clean(min(160, paper * 0.75))
+    tight = clean(min(110, paper * 0.5))
+    regions = [box for box in text_lines(text_components(tight), gap=1.0)
+               if box[3] - box[1] >= 8 and box[2] - box[0] >= box[3] - box[1]
+               and box[1] > 1 and box[3] < image.height - 1]
+    return (Image.fromarray(np.where(broad, 0, 255).astype(np.uint8)),
+            Image.fromarray(np.where(tight, 0, 255).astype(np.uint8)), regions)
+
+
+def detect_mep_tags(image, with_words=False):
+    tesseract = shutil.which("tesseract")
+    if tesseract is None:
+        raise SystemExit("MEP text detection requires Tesseract OCR with English language data.")
+    scale = 2 if max(image.size) <= 1600 else 1
+    source, tight, regions = mep_text_regions(image)
+    if scale != 1:
+        source = source.resize((image.width * scale, image.height * scale), Image.Resampling.LANCZOS)
+    png = io.BytesIO()
+    source.save(png, format="PNG")
+    try:
+        result = subprocess.run([tesseract, "stdin", "stdout", "--psm", "11", "-l", "eng", "tsv"],
+                                input=png.getvalue(), capture_output=True, check=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SystemExit(f"MEP OCR failed. Check Tesseract and its English language data: {exc}") from exc
+    words = mep_ocr_words(result.stdout.decode("utf-8", errors="replace"), scale, image.size)
+
+    def overlaps(a, b):
+        intersection = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+        area = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+        return intersection >= area * 0.7
+
+    # Only retry plausible text regions that the page pass did not recognize.
+    # Keep page context so isolated OCR crops cannot bypass paragraph filtering.
+    deadline = time.monotonic() + 45
+    for box in regions[:120]:
+        if time.monotonic() >= deadline:
+            break
+        if any(is_mep_tag(w["text"]) and w["confidence"] >= 25 and overlaps(box, w["box"]) for w in words):
+            continue
+        left, top, right, bottom = box
+        padding = 3
+        x, y = max(0, left - padding), max(0, top - padding)
+        crop = tight.crop((x, y, min(image.width, right + padding), min(image.height, bottom + padding)))
+        crop = crop.resize((crop.width * 3, crop.height * 3), Image.Resampling.LANCZOS)
+        crop = ImageOps.expand(crop, border=12, fill=255)
+        png = io.BytesIO()
+        crop.save(png, format="PNG")
+        try:
+            result = subprocess.run([tesseract, "stdin", "stdout", "--psm", "7", "-l", "eng", "tsv"],
+                                    input=png.getvalue(), capture_output=True, check=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        found = mep_ocr_words(result.stdout.decode("utf-8", errors="replace"), 1, crop.size)
+        for word in found:
+            if not is_mep_tag(word["text"]) or word["confidence"] < 25:
+                continue
+            word["box"] = [max(0, x + (word["box"][0] - 12) // 3), max(0, y + (word["box"][1] - 12) // 3),
+                           min(image.width, x + (word["box"][2] - 12 + 2) // 3),
+                           min(image.height, y + (word["box"][3] - 12 + 2) // 3)]
+            words = [old for old in words if not overlaps(old["box"], word["box"])]
+            words.append(word)
+    boxes = mep_tag_boxes(words)
+    return (boxes, words) if with_words else boxes
+
+
+def mep_label_frame(box, ink):
+    """Find compact label borders, including a frame with one missing side."""
+    left, top, right, bottom = box
+    height = bottom - top
+    reach = max(3, round(height * 0.85))
+    upper = [y for y in range(max(0, top - reach), top)
+             if ink[y, left:right].mean() >= 0.7]
+    lower = [y for y in range(bottom, min(ink.shape[0], bottom + reach + 1))
+             if ink[y, left:right].mean() >= 0.7]
+    if not upper or not lower:
+        return None
+    y1, y2 = max(upper), min(lower)
+    sides = [x for x in range(max(0, left - reach), min(ink.shape[1], right + reach + 1))
+             if (x <= left or x >= right) and ink[y1:y2 + 1, x].mean() >= 0.6]
+    if not sides:
+        return None
+    x1 = max((x for x in sides if x <= left), default=left - 3)
+    x2 = min((x for x in sides if x >= right), default=right + 3)
+    return [max(0, x1), y1, min(ink.shape[1], x2 + 1), y2 + 1]
+
+
+def mep_heading_words(words, rectangles):
+    headings = []
+    for left, top, right, bottom in rectangles:
+        width, height = right - left, bottom - top
+        center = (left + right) / 2
+        candidates = [word["box"] for word in words if word["confidence"] >= 35
+                      and re.fullmatch(r"[A-Za-z][A-Za-z'’ -]+", word["text"])
+                      and top - height * 3 <= word["box"][1]
+                      and word["box"][3] <= top + 2
+                      and 6 <= word["box"][3] - word["box"][1] <= height * 1.5
+                      and abs((word["box"][0] + word["box"][2]) / 2 - center) <= width * 0.5]
+        edge, heading = top, None
+        for line in sorted(text_lines(candidates, gap=0.8), key=lambda b: b[3], reverse=True):
+            if not -2 <= edge - line[3] <= height * 0.8:
+                continue
+            heading = line.copy() if heading is None else [min(heading[0], line[0]), line[1],
+                                                            max(heading[2], line[2]), heading[3]]
+            edge = line[1]
+        if heading:
+            headings.append(heading)
+    return headings
+
+
+def combine_mep_text(tags, headings, rectangles, image_size):
+    def enclosed(box):
+        x, y, r, b = box
+        width, height = r - x, b - y
+        # Only compact label enclosures count, not rooms or ceiling grid cells.
+        return any(left <= x and top <= y and right >= r and bottom >= b
+                   and right - left <= width * 4 and bottom - top <= height * 4
+                   for left, top, right, bottom in rectangles)
+
+    selected = [box for box in tags if not enclosed(box)]
+    for box in headings:
+        x, y, r, b = box
+        area = (r - x) * (b - y)
+        # Reject symbol outlines and headings that accidentally include their
+        # rectangular anchor; retain the actual text above the anchor.
+        # Holes inside glyphs (D, O, B...) can look like tiny rectangles.
+        # Such rectangles lie inside the heading; they do not enclose it.
+        covered = sum(max(0, min(r, right) - max(x, left)) * max(0, min(b, bottom) - max(y, top))
+                      for left, top, right, bottom in rectangles
+                      if not (x < left and y <= top and right < r and bottom <= b))
+        if covered > area * 0.15:
+            continue
+        overlaps = [old for old in selected
+                    if max(0, min(r, old[2]) - max(x, old[0])) * max(0, min(b, old[3]) - max(y, old[1]))
+                    >= min(area, (old[2] - old[0]) * (old[3] - old[1])) * 0.8]
+        # A partial first pass must not suppress a later, complete heading.
+        # Both candidates have already passed the enclosure checks above.
+        if overlaps:
+            box = [min([x] + [old[0] for old in overlaps]), min([y] + [old[1] for old in overlaps]),
+                   max([r] + [old[2] for old in overlaps]), max([b] + [old[3] for old in overlaps])]
+            selected = [old for old in selected if old not in overlaps]
+        selected.append(box)
+    result = []
+    for left, top, right, bottom in selected:
+        padding = max(3, round((bottom - top) * 0.15))
+        result.append([max(0, left - padding), max(0, top - padding),
+                       min(image_size[0], right + padding), min(image_size[1], bottom + padding)])
+    return sorted(result, key=lambda box: (box[1], box[0]))
+
+
+def detect_mep_text(image):
+    gray = np.asarray(image.convert("L"))
+    threshold = min(110, float(np.percentile(gray, 80)) * 0.5)
+    # Ignore faint grid lines when finding label rectangles and their headings.
+    neutral = np.ptp(np.asarray(image.convert("RGB")), axis=2) < 85
+    source = Image.fromarray(np.where((gray < threshold) & neutral, 0, 255).astype(np.uint8)).convert("RGB")
+    rectangles = detect_rectangles(source)
+    tags, words = detect_mep_tags(image, with_words=True)
+    ink = drawing_ink(image)
+    for box in tags:
+        frame = mep_label_frame(box, ink)
+        if frame and frame not in rectangles:
+            rectangles.append(frame)
+    # Preserve the original Text detector, then recover off-center headings
+    # using the grid-free image. Filtering below removes enclosed label text.
+    clean, _, _ = mep_text_regions(image)
+    # A long drawing line can connect to a glyph such as G and make its
+    # component look too tall. Reuse known frames after removing those lines.
+    recovered = heading_boxes_above_rectangles(np.asarray(clean) < 128, rectangles, relaxed=True)
+    headings = detect_headings(image) + detect_headings(source, relaxed=True) + recovered + mep_heading_words(words, rectangles)
+    return combine_mep_text(tags, headings, rectangles, image.size)
+
+
 def detect_room_labels(image):
     tesseract = shutil.which("tesseract")
     if tesseract is None:
@@ -1123,6 +1410,6 @@ if __name__ == "__main__":
     else:
         detectors = {"circles": detect_circles, "rectangles": detect_rectangles,
                  "headings": detect_headings, "dimension-text": detect_dimension_text,
-                 "room-text": detect_room_labels}
+                 "room-text": detect_room_labels, "mep-text": detect_mep_text}
         boxes = detectors.get(kind, detect_dimensions)(image)
     print(json.dumps([[int(value) for value in box] for box in boxes]))

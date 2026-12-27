@@ -6,6 +6,7 @@
 #include "cvatnative/annotation/Geometry.h"
 #include "cvatnative/annotation/AnnotationModel.h"
 #include "cvatnative/core/Settings.h"
+#include "cvatnative/inference/DetectorProcess.h"
 #include "cvatnative/media/MediaService.h"
 #include "cvatnative/storage/LocalStore.h"
 #include "cvatnative/storage/RecoveryStore.h"
@@ -2526,7 +2527,8 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
         return;
     }
 
-    QStringList arguments{QStringLiteral("-c"), QString::fromUtf8(script.readAll())};
+    const QByteArray detectorScript = script.readAll();
+    QStringList detectorArguments;
     if (doors) {
         for (const auto& name : {QStringLiteral("single"), QStringLiteral("double"),
                                  QStringLiteral("double-upright"), QStringLiteral("double-wide"),
@@ -2536,11 +2538,13 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
                 showToast(QStringLiteral("Could not load the door templates"), true, 4000);
                 return;
             }
-            arguments.append(QString::fromLatin1(exemplar.readAll().toBase64()));
+            detectorArguments.append(QString::fromLatin1(exemplar.readAll().toBase64()));
         }
     } else {
-        arguments.append(autoAnnotationMode_);
+        detectorArguments.append(autoAnnotationMode_);
     }
+    QByteArray input = detectorInput(detectorScript, detectorArguments, png);
+    QStringList arguments{QStringLiteral("-c"), detectorBootstrap()};
 
     const QString labelName = label->name;
     const auto generation = detectionGeneration_;
@@ -2554,8 +2558,8 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
     setStatus(QStringLiteral("Detecting '%1'…").arg(labelName));
 
     connect(timeout, &QTimer::timeout, process, [process]() { process->kill(); });
-    connect(process, &QProcess::started, process, [process, png = std::move(png)]() {
-        process->write(png);
+    connect(process, &QProcess::started, process, [process, input = std::move(input)]() {
+        process->write(input);
         process->closeWriteChannel();
     });
     connect(process, &QProcess::errorOccurred, this, [this, process, generation](QProcess::ProcessError error) {
@@ -2564,7 +2568,8 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
             autoAnnotateAction_->setEnabled(true);
             if (generation == detectionGeneration_) {
                 setStatus(QStringLiteral("Detection failed"), true);
-                showToast(QStringLiteral("Could not start Python. Set CVAT_NATIVE_DETECTOR_PYTHON to the detector environment."),
+                showToast(QStringLiteral("Could not start the detector: %1. Check the Python path in CVAT_NATIVE_DETECTOR_PYTHON.")
+                              .arg(process->errorString()),
                           true, 6500);
             }
             process->deleteLater();
@@ -2652,6 +2657,10 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
     });
 
     auto python = qEnvironmentVariable("CVAT_NATIVE_DETECTOR_PYTHON");
+    if (python.isEmpty()) {
+        python = bundledDetectorPath(QCoreApplication::applicationDirPath());
+        if (!python.isEmpty()) arguments.clear();
+    }
     if (python.isEmpty()) {
 #ifdef Q_OS_WIN
         const auto relativePath = QStringLiteral("/cvat-native/detector/Scripts/python.exe");
@@ -2763,7 +2772,8 @@ void JobWorkspace::chooseAutoAnnotationClass()
         classSelector->addItem(option.name);
     }
     const auto previous = std::find_if(options.cbegin(), options.cend(), [this](const Option& option) {
-        return option.mode == autoAnnotationMode_;
+        return option.mode == autoAnnotationMode_ ||
+            (option.mode == QStringLiteral("headings") && autoAnnotationMode_ == QStringLiteral("mep-text"));
     });
     if (previous != options.cend()) {
         classSelector->setCurrentIndex(int(previous - options.cbegin()));
@@ -2771,6 +2781,9 @@ void JobWorkspace::chooseAutoAnnotationClass()
     auto* destination = new QLabel(&dialog);
     destination->setTextFormat(Qt::PlainText);
     auto* doorClass = new QComboBox(&dialog);
+    auto* mepSheet = new QCheckBox(QStringLiteral("MEP sheet: detect equipment tags"), &dialog);
+    mepSheet->setToolTip(QStringLiteral("Include headings above rectangles and standalone tags such as LG1 and PB-2. Skip text inside label rectangles."));
+    mepSheet->setChecked(autoAnnotationMode_ == QStringLiteral("mep-text"));
     doorClass->setAccessibleName(QStringLiteral("Door label"));
     doorClass->addItem(QStringLiteral("Choose a Door label"));
     for (const auto& label : labels_) {
@@ -2781,6 +2794,7 @@ void JobWorkspace::chooseAutoAnnotationClass()
     doorClass->setCurrentIndex(std::max(0, doorClass->findData(doorAnnotationLabel_)));
     const auto updateDestination = [&](int index) {
         const auto& selected = options.at(index);
+        mepSheet->setVisible(selected.mode == QStringLiteral("headings"));
         const auto* label = resolveLabel(selected);
         const bool chooseDoorClass = selected.mode == QStringLiteral("doors") && !label;
         doorClass->setVisible(chooseDoorClass && doorClass->count() > 1);
@@ -2802,6 +2816,7 @@ void JobWorkspace::chooseAutoAnnotationClass()
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(classLabel);
     layout->addWidget(classSelector);
+    layout->addWidget(mepSheet);
     layout->addWidget(continuous);
     layout->addWidget(destination);
     layout->addWidget(doorClass);
@@ -2828,14 +2843,17 @@ void JobWorkspace::chooseAutoAnnotationClass()
         return;
     }
 
-    autoAnnotationMode_ = selected.mode;
+    autoAnnotationMode_ = selected.mode == QStringLiteral("headings") && mepSheet->isChecked()
+        ? QStringLiteral("mep-text") : selected.mode;
     continuousDetection_ = continuous->isChecked();
     autoAnnotationLabel_ = label->id;
     labelPanel_->setActiveLabel(label->id);
     canvas_->setActiveLabel(label->id);
     activateTool(CanvasTool::AutoAnnotate);
     canvas_->setFocus();
-    const auto hint = selected.mode == QStringLiteral("headings")
+    const auto hint = autoAnnotationMode_ == QStringLiteral("mep-text")
+        ? QStringLiteral("Draw around the MEP tags to detect (Esc to cancel)")
+        : selected.mode == QStringLiteral("headings")
         ? QStringLiteral("Include the heading and the rectangle or floor area below it (Esc to cancel)")
         : selected.mode == QStringLiteral("dimension-text")
             ? QStringLiteral("Include the measurement and its dimension line (Esc to cancel)")
