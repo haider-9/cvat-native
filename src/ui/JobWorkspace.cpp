@@ -808,8 +808,6 @@ void JobWorkspace::setupUi()
 
     bridgeMenu->addAction(QStringLiteral("Relabel all classes on frame"), this,
                           [this]() { showRelabelDialog(); });
-    bridgeMenu->addAction(QStringLiteral("Door detector suggestions"), this,
-                          &JobWorkspace::showDoorDetector);
     bridgeButton->setMenu(bridgeMenu);
     toolbar_->addWidget(bridgeButton);
 
@@ -2810,6 +2808,14 @@ void JobWorkspace::chooseAutoAnnotationClass()
     updateDestination(classSelector->currentIndex());
     auto* continuous = new QCheckBox(QStringLiteral("Keep drawing after detection"), &dialog);
     continuous->setChecked(continuousDetection_);
+    bool openDoorDetector = false;
+    auto* doorSuggestions = new QPushButton(QStringLiteral("Door detector suggestions…"), &dialog);
+    doorSuggestions->setToolTip(QStringLiteral(
+        "Review door detections from Roboflow cloud or a local CVAT Bridge detector server"));
+    connect(doorSuggestions, &QPushButton::clicked, &dialog, [&]() {
+        openDoorDetector = true;
+        dialog.accept();
+    });
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Draw Region"));
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -2820,8 +2826,13 @@ void JobWorkspace::chooseAutoAnnotationClass()
     layout->addWidget(continuous);
     layout->addWidget(destination);
     layout->addWidget(doorClass);
+    layout->addWidget(doorSuggestions);
     layout->addWidget(buttons);
     if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    if (openDoorDetector) {
+        showDoorDetector();
         return;
     }
 

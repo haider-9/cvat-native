@@ -55,7 +55,7 @@ currently displayed.
 
 ### Door detector suggestions
 
-In a job, open **Bridge → Door detector suggestions**. Choose a compatible
+In a job, press **Ctrl+Shift+Y** (Auto Annotate) and choose **Door detector suggestions…**. Choose a compatible
 rectangle label, select the whole frame or draw an area, then run detection.
 The list shows confidence and thumbnails; dashed boxes on the canvas are
 pending suggestions. Adjust confidence without rerunning the detector, then
