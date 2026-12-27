@@ -57,20 +57,22 @@ Auto Annotate offers **Circle**, **Dimension Line**, **Rectangle**,
 **Hexagon**, **Triangle**, **Oval**, **Type 1 Callout**, and **Type 2 Callout**.
 Drag an area around the complete shapes. Circle uses Tag 5, and Rectangle
 uses Tag 2 for closed rectangular borders, including divided boxes. Hexagon uses Tag 3, Triangle uses Tag 9, and Oval uses Tag 1.
-Dimension Line adds one box per pair of consecutive ticks on a
-vertical or horizontal line. Callouts use their Type 1 or Type 2 label.
+Dimension Line adds one box between consecutive ticks or paired endpoint marks
+on a vertical or horizontal line, including filled arrowheads and chains of solid dots. Callouts use their Type 1 or Type 2 label.
 Type 1 boxes include the filled pointer, and Type 2 boxes enclose the divided
 circle. The dialog shows the resolved CVAT label for the selected detector.
-Each detected box grows by 3 image pixels on each side, up to the
-image boundary. Check **Keep drawing after detection** to reuse the selected
+Detected boxes keep their original bounds. Check **Keep drawing after detection** to reuse the selected
 class for another region, and press Esc to stop. Each region is one undo step.
 Detection uses Pillow and NumPy locally. **Text** uses Tag 4 and looks for
 bold headings above rectangles or floor-area values such as `1,836 SF`.
 Include the full heading and the rectangle or area value below it. Floor-area
 detection uses Tesseract OCR with English language data. **Dimension Text** uses the Dimension Text class and looks for a
 measurement above a horizontal line or beside a vertical line. Include the
-measurement and its line. Dimension Text also requires Tesseract OCR on
-PATH with the English language data installed.
+measurement and its line. **Room Label** uses Tag 4, detects alphabetic room
+labels with Tesseract OCR, and joins nearby lines such as `SCN PATIENT` and
+`ROOM 1` into one box. Known room-related words help recover low-confidence
+OCR; unfamiliar labels are still kept when recognized confidently. Room Label
+also requires Tesseract OCR on PATH with the English language data installed.
 
 Create a Python virtual environment for the detector. On Linux:
 

@@ -2589,14 +2589,8 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
             }
             const QRectF box = QRectF(QPointF(coordinates[0], coordinates[1]),
                                       QPointF(coordinates[2], coordinates[3])).intersected(cropBounds)
-                                  .translated(region.topLeft());
+                                  .translated(region.topLeft()).intersected(frameBounds);
             if (box.isEmpty()) {
-                continue;
-            }
-
-            constexpr double padding = 3;
-            const QRectF padded = box.adjusted(-padding, -padding, padding, padding).intersected(frameBounds);
-            if (padded.isEmpty()) {
                 continue;
             }
 
@@ -2604,7 +2598,7 @@ void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)
             shape.labelId = labelId;
             shape.type = QStringLiteral("rectangle");
             shape.source = QStringLiteral("auto");
-            shape.points = {padded.left(), padded.top(), padded.right(), padded.bottom()};
+            shape.points = {box.left(), box.top(), box.right(), box.bottom()};
             shapes.push_back(std::move(shape));
         }
         if (shapes.isEmpty()) {
@@ -2657,6 +2651,7 @@ void JobWorkspace::chooseAutoAnnotationClass()
         {QStringLiteral("Type 1 Callout"), QStringLiteral("type1"), 0},
         {QStringLiteral("Type 2 Callout"), QStringLiteral("type2"), 0},
         {QStringLiteral("Text"), QStringLiteral("headings"), 4},
+        {QStringLiteral("Room Label"), QStringLiteral("room-text"), 4},
         {QStringLiteral("Dimension Text"), QStringLiteral("dimension-text"), 0},
         {QStringLiteral("Door"), QStringLiteral("doors"), 0},
     };
