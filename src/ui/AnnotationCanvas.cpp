@@ -109,6 +109,7 @@ void AnnotationCanvas::setModel(AnnotationModel* model)
 
 void AnnotationCanvas::setFrameImage(const QImage& image)
 {
+    setSuggestionBoxes({});
     frame_ = image;
     if (image.isNull()) {
         background_->setPixmap(QPixmap());
@@ -122,6 +123,20 @@ void AnnotationCanvas::setFrameImage(const QImage& image)
         fitToView();
     }
     emit statusMessage(QStringLiteral("%1 × %2").arg(image.width()).arg(image.height()));
+}
+
+void AnnotationCanvas::setSuggestionBoxes(const QVector<QRectF>& boxes)
+{
+    for (auto* item : suggestionItems_) delete item;
+    suggestionItems_.clear();
+    QPen pen(QColor(QStringLiteral("#f59e0b")), 2, Qt::DashLine);
+    pen.setCosmetic(true);
+    for (const auto& box : boxes) {
+        auto* item = scene_->addRect(box, pen);
+        item->setZValue(10000);
+        item->setAcceptedMouseButtons(Qt::NoButton);
+        suggestionItems_.append(item);
+    }
 }
 
 void AnnotationCanvas::setTool(CanvasTool tool)

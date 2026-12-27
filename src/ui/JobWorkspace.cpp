@@ -10,6 +10,7 @@
 #include "cvatnative/storage/LocalStore.h"
 #include "cvatnative/storage/RecoveryStore.h"
 #include "cvatnative/ui/AnnotationCanvas.h"
+#include "cvatnative/ui/DoorDetectorDialog.h"
 #include "cvatnative/ui/Icons.h"
 #include "cvatnative/ui/LabelPanel.h"
 
@@ -494,6 +495,7 @@ JobWorkspace::JobWorkspace(const Job& job, AnnotationsApi* annotations, JobsApi*
 
 JobWorkspace::~JobWorkspace()
 {
+    if (doorDetector_) delete doorDetector_.data();
     if (model_ && model_->isDirty()) {
         saveLocalSnapshot();
     }
@@ -805,6 +807,8 @@ void JobWorkspace::setupUi()
 
     bridgeMenu->addAction(QStringLiteral("Relabel all classes on frame"), this,
                           [this]() { showRelabelDialog(); });
+    bridgeMenu->addAction(QStringLiteral("Door detector suggestions"), this,
+                          &JobWorkspace::showDoorDetector);
     bridgeButton->setMenu(bridgeMenu);
     toolbar_->addWidget(bridgeButton);
 
@@ -1114,7 +1118,15 @@ void JobWorkspace::setupUi()
     connect(canvas_, &AnnotationCanvas::statusMessage, this, [this](const QString& message) {
         setStatus(message);
     });
-    connect(canvas_, &AnnotationCanvas::detectionRegionDrawn, this, &JobWorkspace::detectRegion);
+    connect(canvas_, &AnnotationCanvas::detectionRegionDrawn, this, [this](const QImage& crop, const QRect& region) {
+        if (selectingDoorRegion_) {
+            selectingDoorRegion_ = false;
+            activateTool(CanvasTool::Select);
+            if (doorDetector_) doorDetector_->setRegion(region);
+        } else {
+            detectRegion(crop, region);
+        }
+    });
     connect(canvas_, &AnnotationCanvas::shapeCreated, this, [this](const QString&) {
         scheduleAutoKey(true);
         scheduleAutoKey(false);
@@ -1127,6 +1139,11 @@ void JobWorkspace::setupUi()
     connect(canvas_, &AnnotationCanvas::toolChanged, this, [this](CanvasTool tool) {
         if (tool != CanvasTool::AutoAnnotate) {
             resumeDetection_ = false;
+            // A completed region emits toolChanged before detectionRegionDrawn.
+            // Defer cancellation so the region signal can consume the selection.
+            if (selectingDoorRegion_) {
+                QTimer::singleShot(0, this, [this]() { selectingDoorRegion_ = false; });
+            }
         }
         if (!toolGroup_) {
             return;
@@ -2455,6 +2472,8 @@ void JobWorkspace::pasteAnnotations()
 
 void JobWorkspace::cancelDetection()
 {
+    selectingDoorRegion_ = false;
+    if (doorDetector_) doorDetector_->close();
     ++detectionGeneration_;
     resumeDetection_ = false;
     if (detectorProcess_) {
@@ -2463,6 +2482,28 @@ void JobWorkspace::cancelDetection()
     if (canvas_->tool() == CanvasTool::AutoAnnotate) {
         activateTool(CanvasTool::Select);
     }
+}
+
+void JobWorkspace::showDoorDetector()
+{
+    if (doorDetector_) { doorDetector_->show(); doorDetector_->raise(); return; }
+    if (!annotationsLoaded_ || displayedFrame_ != requestedFrame_ || canvas_->frameImage().isNull()) {
+        showToast(QStringLiteral("Detection is unavailable on this frame"), true, 4000);
+        return;
+    }
+    auto* dialog = new DoorDetectorDialog(canvas_, model_, labels_, displayedFrame_, this);
+    doorDetector_ = dialog;
+    connect(dialog, &DoorDetectorDialog::selectRegionRequested, this, [this]() {
+        selectingDoorRegion_ = true;
+        activateTool(CanvasTool::AutoAnnotate);
+        setStatus(QStringLiteral("Draw a detection area; press Esc to cancel"));
+    });
+    connect(dialog, &QObject::destroyed, this, [this]() {
+        selectingDoorRegion_ = false;
+        if (canvas_->tool() == CanvasTool::AutoAnnotate) activateTool(CanvasTool::Select);
+        canvas_->setSuggestionBoxes({});
+    });
+    dialog->show();
 }
 
 void JobWorkspace::detectRegion(const QImage& crop, const QRect& region)

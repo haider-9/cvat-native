@@ -55,6 +55,8 @@ public:
     void setModel(AnnotationModel* model);
     void setFrameImage(const QImage& image);
     QRect frameBounds() const { return frame_.rect(); }
+    QImage frameImage() const { return frame_; }
+    void setSuggestionBoxes(const QVector<QRectF>& boxes);
     void setTool(CanvasTool tool);
     [[nodiscard]] CanvasTool tool() const { return tool_; }
     void setActiveLabel(int labelId);
@@ -157,6 +159,7 @@ private:
 
     AnnotationModel* model_ = nullptr;
     QGraphicsScene* scene_ = nullptr;
+    QVector<QGraphicsRectItem*> suggestionItems_;
     QGraphicsPixmapItem* background_ = nullptr;
     QList<AnnotationItem*> items_;
     QGraphicsRectItem* rectanglePreview_ = nullptr;

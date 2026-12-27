@@ -39,6 +39,7 @@ class RecoveryStore;
 class RequestHandle;
 class ServerApi;
 class ToastWidget;
+class DoorDetectorDialog;
 
 class JobWorkspace : public QWidget {
     Q_OBJECT
@@ -109,6 +110,7 @@ private:
     void chooseAutoAnnotationClass();
     void detectRegion(const QImage& crop, const QRect& region);
     void cancelDetection();
+    void showDoorDetector();
     void showLabelContextMenu(const QString& key, const QPoint& globalPos);
     void showGrowDialog(bool selectedOnly);
     void showMoveDialog();
@@ -197,6 +199,8 @@ private:
     bool resumeDetection_ = false;
     QAction* autoAnnotateAction_ = nullptr;
     QProcess* detectorProcess_ = nullptr;
+    QPointer<DoorDetectorDialog> doorDetector_;
+    bool selectingDoorRegion_ = false;
     int frameCount_ = 1;
     QPointer<QDialog> growDialog_;
     QPointer<QDialog> growSelectedDialog_;

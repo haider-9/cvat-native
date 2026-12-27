@@ -105,6 +105,7 @@ add_library(cvat_ui STATIC
     include/cvatnative/ui/LoginDialog.h
     include/cvatnative/ui/DashboardPage.h
     include/cvatnative/ui/JobWorkspace.h
+    include/cvatnative/ui/DoorDetectorDialog.h
     include/cvatnative/ui/MiniMap.h
 
     src/ui/MainWindow.cpp
@@ -114,6 +115,7 @@ add_library(cvat_ui STATIC
     src/ui/LoginDialog.cpp
     src/ui/DashboardPage.cpp
     src/ui/JobWorkspace.cpp
+    src/ui/DoorDetectorDialog.cpp
     src/ui/AnnotationCanvas.cpp
     src/ui/AnnotationItems.cpp
     src/ui/LabelPanel.cpp

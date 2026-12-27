@@ -53,6 +53,32 @@ currently displayed.
 
 ## Auto Annotate
 
+### Door detector suggestions
+
+In a job, open **Bridge → Door detector suggestions**. Choose a compatible
+rectangle label, select the whole frame or draw an area, then run detection.
+The list shows confidence and thumbnails; dashed boxes on the canvas are
+pending suggestions. Adjust confidence without rerunning the detector, then
+accept or reject individual selected suggestions or all shown suggestions.
+Accepted boxes use the normal undo and save workflow. Changing frames closes
+the review session. The existing template-based Door option in Auto Annotate
+remains available separately.
+
+Cloud mode uses the Roboflow model `floor-plans-500-jbmh9/1` and requires a
+Roboflow API key. Enter the key and press **Save**; use **Change** to replace or
+remove it. The frame or crop is sent to Roboflow, and its service limits and
+pricing apply. The key is stored using the app's credential store.
+
+Local mode uses the CVAT Bridge extension's `detector_server/server.py` and a
+separately trained YOLO weights file. Follow the extension's detector setup
+instructions to install dependencies, train or obtain compatible weights, and
+start `python server.py --weights <path-to-best.pt>`; the default address is
+`http://localhost:9001`. Only localhost and 127.0.0.1 addresses are accepted
+in local mode. The locally trained model can produce different results from
+the Roboflow hosted model.
+
+### Template-based auto annotation
+
 Auto Annotate offers **Circle**, **Dimension Line**, **Rectangle**,
 **Hexagon**, **Triangle**, **Oval**, **Type 1 Callout**, and **Type 2 Callout**.
 Drag an area around the complete shapes. Circle uses Tag 5, and Rectangle
