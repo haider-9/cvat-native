@@ -36,8 +36,15 @@ def main():
             raise RuntimeError("Bundled OCR failed its recognition test: " + repr(result.stdout))
         print("Bundled Python, NumPy, Pillow and English OCR passed")
         return
-    metadata = json.loads(sys.stdin.buffer.readline())
+    # Read the whole request once: on Windows a second read from the pipe after
+    # readline() can lose or corrupt the binary PNG payload.
+    request = sys.stdin.buffer.read()
+    header, separator, payload = request.partition(b"\n")
+    if not separator:
+        raise RuntimeError("Missing detector request header")
+    metadata = json.loads(header)
     sys.argv = ["detector"] + metadata["args"]
+    sys.stdin = io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8", errors="replace", newline="")
     exec(compile(base64.b64decode(metadata["script"]), "<detector>", "exec"), {"__name__": "__main__"})
 
 

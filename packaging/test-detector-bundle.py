@@ -36,14 +36,22 @@ def main():
         png = io.BytesIO()
         Image.new("RGB", (37, 19), "white").save(png, format="PNG")
         metadata = json.dumps({"script": base64.b64encode(script).decode(), "args": []}).encode() + b"\n"
-        result = subprocess.run([str(helper)], input=metadata + png.getvalue(), env=environment, cwd=root,
-                                capture_output=True, check=True, timeout=60)
+        def run_helper(data, timeout):
+            result = subprocess.run([str(helper)], input=data, env=environment, cwd=root,
+                                    capture_output=True, timeout=timeout)
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"Detector helper failed (exit {result.returncode}):\n"
+                    f"stdout: {result.stdout.decode('utf-8', 'replace')}\n"
+                    f"stderr: {result.stderr.decode('utf-8', 'replace')}")
+            return result
+
+        result = run_helper(metadata + png.getvalue(), 60)
         assert json.loads(result.stdout) == [37, 19], result.stdout
         # Also launch the actual detector script used by the application.
         script = (Path(__file__).resolve().parents[1] / "src/inference/detect_dimensions.py").read_bytes()
         metadata = json.dumps({"script": base64.b64encode(script).decode(), "args": ["mep-text"]}).encode() + b"\n"
-        result = subprocess.run([str(helper)], input=metadata + png.getvalue(), env=environment, cwd=root,
-                                capture_output=True, check=True, timeout=120)
+        result = run_helper(metadata + png.getvalue(), 120)
         assert json.loads(result.stdout) == [], result.stdout
         print("Relocated archive detector, OCR and application protocol passed without host tools")
 
