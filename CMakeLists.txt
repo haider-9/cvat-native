@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(cvat-native
-    VERSION 0.2.19
+    VERSION 0.2.20
     DESCRIPTION "Native Qt6 annotation client for a CVAT backend"
     LANGUAGES CXX
 )

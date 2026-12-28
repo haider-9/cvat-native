@@ -23,7 +23,12 @@ def main():
                         (root / info.filename).chmod(mode)
         helper = root / "detector" / ("cvat-detector.exe" if sys.platform == "win32" else "cvat-detector")
         environment = os.environ.copy()
-        environment["PATH"] = str(Path(environment["SystemRoot"]) / "System32") if sys.platform == "win32" else "/nonexistent"
+        # Git Bash on Windows runners may expose SYSTEMROOT (or omit it) instead
+        # of SystemRoot; fall back to the standard Windows directory.
+        system_root = (environment.get("SystemRoot")
+                       or environment.get("SYSTEMROOT")
+                       or r"C:\Windows")
+        environment["PATH"] = str(Path(system_root) / "System32") if sys.platform == "win32" else "/nonexistent"
         for name in ("PYTHONHOME", "PYTHONPATH", "TESSDATA_PREFIX", "LD_LIBRARY_PATH", "LD_LIBRARY_PATH_ORIG"):
             environment.pop(name, None)
         subprocess.run([str(helper), "--self-test"], env=environment, cwd=root, check=True, timeout=60)
